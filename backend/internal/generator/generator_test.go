@@ -1024,9 +1024,9 @@ func TestStandaloneLanguageSiteGeneration(t *testing.T) {
 	if _, err := database.Exec(`
 		INSERT INTO "gocms_language" ("site_id", "code", "name", "is_default", "is_fallback", "is_enabled", "sort_order", "path_prefix", "site_mode", "domain", "output_dir")
 		VALUES
-			(2, 'zh-CN', '简体中文', 1, 1, 1, 0, '', 'subdir', '', ''),
+			(2, 'zh-CN', '简体中文', 1, 1, 1, 30, '', 'subdir', '', ''),
 			(2, 'en', 'English', 0, 0, 1, 10, 'en', 'subdir', '', ''),
-			(2, 'ru', 'Русский', 0, 0, 1, 20, '', 'standalone', 'ru.example.com', 'sub_ru'),
+			(2, 'ru', 'Русский', 0, 0, 1, 10, '', 'standalone', 'ru.example.com', 'sub_ru'),
 			(1, 'en', 'Other English', 0, 0, 1, 10, 'foreign-en', 'subdir', '', ''),
 			(1, 'de', 'Deutsch', 0, 0, 1, 20, '', 'standalone', 'other.example.test', 'foreign-standalone')`); err != nil {
 		t.Fatal(err)
@@ -1086,10 +1086,10 @@ func TestStandaloneLanguageSiteGeneration(t *testing.T) {
 		t.Fatalf("unexpected zh home: %s", zhHome)
 	}
 	// Main site language switcher should have:
-	// zh-CN: /
 	// en: /en/
 	// ru: https://ru.example.com/ (cross-domain standalone URL!)
-	if !strings.Contains(zhHome, "origin=https://example.test ") || !strings.Contains(zhHome, "zh-CN:/;") || !strings.Contains(zhHome, "en:/en/;") || !strings.Contains(zhHome, "ru:https://ru.example.com/;") {
+	// zh-CN: /
+	if !strings.Contains(zhHome, "origin=https://example.test ") || !strings.Contains(zhHome, "langs=en:/en/;ru:https://ru.example.com/;zh-CN:/;") {
 		t.Fatalf("unexpected main site lang switcher: %s", zhHome)
 	}
 	if strings.Contains(zhHome, "de:") || strings.Contains(zhHome, "foreign-en") {
@@ -1124,10 +1124,10 @@ func TestStandaloneLanguageSiteGeneration(t *testing.T) {
 		t.Fatalf("unexpected ru home: %s", ruHome)
 	}
 	// Standalone site language switcher should have:
-	// zh-CN: https://example.test/ (cross-domain back to main site!)
 	// en: https://example.test/en/ (cross-domain back to main site subdir!)
 	// ru: https://ru.example.com/
-	if !strings.Contains(ruHome, "origin=https://ru.example.com ") || !strings.Contains(ruHome, "zh-CN:https://example.test/;") || !strings.Contains(ruHome, "en:https://example.test/en/;") || !strings.Contains(ruHome, "ru:https://ru.example.com/;") {
+	// zh-CN: https://example.test/ (cross-domain back to main site!)
+	if !strings.Contains(ruHome, "origin=https://ru.example.com ") || !strings.Contains(ruHome, "langs=en:https://example.test/en/;ru:https://ru.example.com/;zh-CN:https://example.test/;") {
 		t.Fatalf("unexpected standalone ru lang switcher: %s", ruHome)
 	}
 

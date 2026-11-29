@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -128,6 +129,8 @@ type LanguageInfo struct {
 	SiteMode   string `json:"site_mode,omitempty"`
 	Domain     string `json:"domain,omitempty"`
 	OutputDir  string `json:"output_dir,omitempty"`
+	id         int
+	sortOrder  int
 }
 
 type content struct {
@@ -880,6 +883,8 @@ func (p Publisher) generate(ctx context.Context, contentID int64) (report Report
 				Domain:     domain,
 				OutputDir:  outDir,
 			})
+				id:         lr.n("id"),
+				sortOrder:  lr.n("sort_order"),
 		}
 	}
 	for _, lang := range enabledLanguages {
@@ -907,7 +912,14 @@ func (p Publisher) generate(ctx context.Context, contentID int64) (report Report
 	if fallbackLang == "" {
 		fallbackLang = defaultLang
 	}
-	c.languages = enabledLanguages
+	c.languages = slices.Clone(enabledLanguages)
+	sort.Slice(c.languages, func(i, j int) bool {
+		a, b := c.languages[i], c.languages[j]
+		if a.sortOrder == b.sortOrder {
+			return a.id < b.id
+		}
+		return a.sortOrder < b.sortOrder
+	})
 
 	fieldsByModel := map[string]map[string]bool{"": {}}
 	for _, model := range c.tables[db.ModelTable] {
