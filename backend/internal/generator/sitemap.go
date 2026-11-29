@@ -105,7 +105,7 @@ func publishedURLsExcluding(ctx context.Context, web string, excluded []string, 
 	return urls, nil
 }
 
-func renderSitemapHTML(urls []string) []byte {
+func renderSitemapHTML(urls []string, language string, detectDevTools bool) []byte {
 	var b strings.Builder
 	b.WriteString(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>网站地图</title><ul>`)
 	for _, value := range urls {
@@ -113,6 +113,9 @@ func renderSitemapHTML(urls []string) []byte {
 		b.WriteString(`<li><a href="` + esc("/"+public) + `">` + esc(public) + `</a></li>`)
 	}
 	b.WriteString("</ul></html>")
+	if detectDevTools {
+		return []byte(AddDevToolsDetection(b.String(), language))
+	}
 	return []byte(b.String())
 }
 

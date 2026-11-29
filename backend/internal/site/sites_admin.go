@@ -361,6 +361,14 @@ func (s *Server) adminSiteSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if value, ok := payload[db.ContentCopyProtectionSetting]; ok && value != "true" && value != "false" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "限制正文复制设置必须为 true 或 false"})
+			return
+		}
+		if value, ok := payload[db.DevToolsDetectionSetting]; ok && value != "true" && value != "false" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "开发者工具检测设置必须为 true 或 false"})
+			return
+		}
 		if err := db.SaveSiteSettingsForSite(r.Context(), s.database, siteID, payload); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return

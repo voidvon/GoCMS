@@ -1,7 +1,8 @@
 import { useDialogState } from "@/lib/use-dialog-state"
-import { useState } from "react"
+import { useCallback, useState } from "react"
 import {
   Database,
+  FileLock2,
   Globe,
   LoaderCircle,
   Pencil,
@@ -49,12 +50,15 @@ import { showError, showSuccess } from "@/components/app/admin-notifications"
 import { MediaStorageDialog } from "@/components/app/media-storage-dialog"
 import { ImageOptimizationFields } from "@/components/app/image-optimization-fields"
 import { ConsentSettingsDialog } from "@/components/app/consent-settings-dialog"
+import { ContentProtectionDialog, contentCopyProtectionSetting, devToolsDetectionSetting } from "@/components/app/content-protection-dialog"
 import { ScrollArea } from "@/components/ui/scroll-area"
 
 export function SitesPage() {
   const { managedSites: sites, refreshSites, loading, activeSiteId, setActiveSite } = useSite()
   const [error, setError] = useState("")
   const [privacySite, setPrivacySite] = useState<Site | null>(null)
+  const [protectedSite, setProtectedSite] = useState<Site | null>(null)
+  const closeContentProtection = useCallback(() => setProtectedSite(null), [])
 
   // Add / Edit Dialog state
   const [dialogOpen, setDialogOpen] = useState(false)
@@ -123,6 +127,8 @@ export function SitesPage() {
         "publish_r2_image_urls",
         "image_optimization_enabled",
         "image_optimization_quality",
+        contentCopyProtectionSetting,
+        devToolsDetectionSetting,
       ])
       setStandardSettings({
         site_name: data.site_name || site.name || "",
@@ -158,7 +164,7 @@ export function SitesPage() {
       const merged: Record<string, string> = { ...standardSettings }
       for (const item of customSettingsList) {
         const k = item.key.trim()
-        if (k) {
+        if (k && k !== contentCopyProtectionSetting && k !== devToolsDetectionSetting) {
           merged[k] = item.value
         }
       }
@@ -292,8 +298,8 @@ export function SitesPage() {
 
       {error && <InlineAlert>{error}</InlineAlert>}
 
-      <div className="rounded-md border bg-card">
-        <Table>
+      <ScrollArea orientation="horizontal" className="w-full rounded-md border bg-card">
+        <Table containerClassName="overflow-visible">
           <TableHeader>
             <TableRow>
               <TableHead className="w-[80px]">ID</TableHead>
@@ -413,6 +419,16 @@ export function SitesPage() {
                         </Button>
                         <Button
                           variant="ghost"
+                          size="sm"
+                          className="h-8 text-muted-foreground hover:text-foreground"
+                          onClick={() => setProtectedSite(site)}
+                          aria-label={`${site.name}内容保护`}
+                        >
+                          <FileLock2 className="h-4 w-4" />
+                          内容保护
+                        </Button>
+                        <Button
+                          variant="ghost"
                           size="icon"
                           className="h-8 w-8 text-muted-foreground hover:text-foreground"
                           onClick={() => void handleOpenSettings(site)}
@@ -447,10 +463,11 @@ export function SitesPage() {
             )}
           </TableBody>
         </Table>
-      </div>
+      </ScrollArea>
 
       {/* Add/Edit Site Dialog */}
       {privacySite && <ConsentSettingsDialog key={privacySite.id} siteId={privacySite.id} siteName={privacySite.name} onClose={() => setPrivacySite(null)} />}
+      {protectedSite && <ContentProtectionDialog key={protectedSite.id} siteId={protectedSite.id} siteName={protectedSite.name} onClose={closeContentProtection} />}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="max-w-lg">
           <DialogHeader>

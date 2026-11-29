@@ -40,7 +40,10 @@ func isHTMLPage(relative string) bool {
 func minifyHTMLDocument(data []byte) ([]byte, error) {
 	var output bytes.Buffer
 	output.Grow(len(data))
-	if err := htmlMinifier().Minify("text/html", &output, bytes.NewReader(data)); err != nil {
+	// The copy listener uses comments to mark the selection without adding
+	// elements that would affect the theme's CSS selectors.
+	minifier := html.Minifier{KeepComments: bytes.Contains(data, []byte(protectedBodyStart))}
+	if err := minifier.Minify(htmlMinifier(), &output, bytes.NewReader(data), nil); err != nil {
 		return nil, err
 	}
 	return output.Bytes(), nil

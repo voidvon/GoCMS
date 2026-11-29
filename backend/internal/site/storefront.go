@@ -1,6 +1,7 @@
 package site
 
 import (
+	"bytes"
 	"io/fs"
 	"net/http"
 	"net/http/httputil"
@@ -9,6 +10,10 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"gocms/internal/db"
+	"gocms/internal/generator"
 )
 
 // ConfigureStorefront installs the independently built customer application.
@@ -80,6 +85,13 @@ func (s *Server) serveStorefrontFiles(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "购物前台尚未构建或开发服务未启动，请运行 make storefront", http.StatusServiceUnavailable)
 		return
 	}
+	if clean == "index.html" && s.storefrontDevToolsPublished(r) {
+		if document, err := fs.ReadFile(root, clean); err == nil {
+			page := generator.AddDevToolsDetection(string(document), "")
+			http.ServeContent(w, r, clean, time.Time{}, bytes.NewReader([]byte(page)))
+			return
+		}
+	}
 	request := r.Clone(r.Context())
 	request.URL.Path = "/" + clean
 	request.URL.RawPath = ""
@@ -87,4 +99,31 @@ func (s *Server) serveStorefrontFiles(w http.ResponseWriter, r *http.Request) {
 		request.URL.Path = "/"
 	}
 	http.FileServer(http.FS(root)).ServeHTTP(w, request)
+}
+
+func (s *Server) storefrontDevToolsPublished(r *http.Request) bool {
+	if s.database == nil {
+		return false
+	}
+	ctx := r.Context()
+	site, err := db.GetSiteByHost(ctx, s.database, requestHost(r))
+	if err != nil {
+		id, err := s.resolvePublicSiteID(r)
+		if err != nil {
+			return false
+		}
+		site, err = db.GetSiteByID(ctx, s.database, id)
+		if err != nil {
+			return false
+		}
+	}
+	if site == nil || site.Status != "active" {
+		return false
+	}
+	for _, dir := range s.siteServingDirs(site) {
+		if generator.DevToolsDetectionPublished(dir) {
+			return true
+		}
+	}
+	return false
 }

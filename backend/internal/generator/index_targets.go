@@ -278,11 +278,11 @@ func (p Publisher) generateIndexFiles(ctx context.Context, targetID, format stri
 		for _, format := range formats {
 			var body []byte
 			if format == SitemapHTML {
-				body = renderSitemapHTML(urls)
 				language := ""
 				if len(target.Languages) > 0 {
 					language = target.Languages[0].Code
 				}
+				body = renderSitemapHTML(urls, language, DevToolsDetectionPublished(web))
 				body, err = consent.Process(body, privacy.Resolve(p.SiteID, language))
 			} else if format == "llms" {
 				body, err = renderLLMS(ctx, target.URL, urls, func(path string) (io.ReadCloser, error) { return os.Open(filepath.Join(web, filepath.FromSlash(path))) })

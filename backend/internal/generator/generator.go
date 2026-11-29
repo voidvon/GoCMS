@@ -1042,6 +1042,9 @@ func (p Publisher) generate(ctx context.Context, contentID int64) (report Report
 		if err = c.buildForLang(); err != nil {
 			return report, err
 		}
+		if err = c.addContentProtectionAssets(); err != nil {
+			return report, err
+		}
 
 		published[key] = c.published
 		if c.isStandalone {
@@ -1058,7 +1061,7 @@ func (p Publisher) generate(ctx context.Context, contentID int64) (report Report
 				if err != nil {
 					return report, err
 				}
-				c.pages["sitemap.html"] = renderSitemapHTML(langUrls)
+				c.pages["sitemap.html"] = renderSitemapHTML(langUrls, lang.Code, c.settings[db.DevToolsDetectionSetting] == "true")
 				xmlMap := renderSitemapXML(c.currentOrigin, langUrls)
 				c.pages["sitemap.xml"] = xmlMap
 				c.pages["Sitemap.xml"] = xmlMap
@@ -1100,7 +1103,7 @@ func (p Publisher) generate(ctx context.Context, contentID int64) (report Report
 		if err != nil {
 			return report, err
 		}
-		c.pages["sitemap.html"] = renderSitemapHTML(urls)
+		c.pages["sitemap.html"] = renderSitemapHTML(urls, defaultLang, c.settings[db.DevToolsDetectionSetting] == "true")
 		c.pages["sitemap.html"], err = consent.Process(c.pages["sitemap.html"], privacy.Resolve(siteID, defaultLang))
 		if err != nil {
 			return report, err
@@ -1311,7 +1314,8 @@ func (c *content) page(rolePath, role string, row Row) error {
 }
 
 func (c *content) pageTemplate(pagePath, templatePath string, row Row) error {
-	if owner := c.detailOwners[pagePath]; owner != "" && (row["id"] != owner || c.pages[pagePath] != nil) {
+	owner := c.detailOwners[pagePath]
+	if owner != "" && (row["id"] != owner || c.pages[pagePath] != nil) {
 		return fmt.Errorf("详情文件路径冲突: %s", pagePath)
 	}
 	normalized, err := templateconfig.NormalizePath(templatePath)
@@ -1329,7 +1333,8 @@ func (c *content) pageTemplate(pagePath, templatePath string, row Row) error {
 	if !utf8.ValidString(output.String()) {
 		return fmt.Errorf("生成页面非 UTF-8: %s", pagePath)
 	}
-	c.pages[pagePath] = []byte(output.String())
+	page := c.protectPage(parsed, row, output.String(), owner != "")
+	c.pages[pagePath] = []byte(page)
 	if c.onRendered != nil {
 		c.onRendered()
 	}
@@ -2556,7 +2561,7 @@ func (c *content) notFoundPage(pagePath string, row Row) error {
 func sitemapURLs(pages map[string][]byte) []string {
 	urls := make([]string, 0, len(pages))
 	for pagePath := range pages {
-		if routing.IsNotFoundPage(pagePath) {
+		if pagePath == contentProtectionAsset || pagePath == devToolsDetectorAsset || routing.IsNotFoundPage(pagePath) {
 			continue
 		}
 		if strings.EqualFold(pagePath, "sitemap.html") || strings.EqualFold(pagePath, "sitemap.xml") {

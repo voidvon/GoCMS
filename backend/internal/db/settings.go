@@ -8,6 +8,11 @@ import (
 
 const siteSettingsTable = "gocms_site_setting"
 
+const (
+	ContentCopyProtectionSetting = "content_copy_protection"
+	DevToolsDetectionSetting     = "devtools_detection"
+)
+
 // EnsureSiteSettings creates and migrates the key/value store used for site-wide
 // settings, scoped by site_id.
 func EnsureSiteSettings(ctx context.Context, database *sql.DB) error {
