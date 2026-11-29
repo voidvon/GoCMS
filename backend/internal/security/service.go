@@ -261,7 +261,7 @@ func RequestHost(r *http.Request) string {
 }
 
 func decision(v *state, siteID int64, ip netip.Addr) string {
-	now := time.Now().UTC().Format(time.RFC3339)
+	var now string
 	for _, key := range []networkScope{{0, "allow"}, {0, "deny"}, {siteID, "allow"}, {siteID, "deny"}} {
 		rules := v.networks[key]
 		if len(rules) == 0 {
@@ -269,8 +269,16 @@ func decision(v *state, siteID int64, ip netip.Addr) string {
 		}
 		// Bounded by address width instead of the size of the blacklist.
 		for bits := ip.BitLen(); bits >= 0; bits-- {
-			if expires, ok := rules[netip.PrefixFrom(ip, bits).Masked()]; ok && (expires == "" || expires > now) {
-				return key.kind
+			if expires, ok := rules[netip.PrefixFrom(ip, bits).Masked()]; ok {
+				if expires == "" {
+					return key.kind
+				}
+				if now == "" {
+					now = time.Now().UTC().Format(time.RFC3339)
+				}
+				if expires > now {
+					return key.kind
+				}
 			}
 		}
 	}
