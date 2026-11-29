@@ -1,7 +1,11 @@
 (() => {
   const script = document.currentScript
   if (script && script.hasAttribute("data-gocms-devtools-lang")) {
-    startDevToolsDetection(script.getAttribute("data-gocms-devtools-lang"))
+    startDevToolsDetection(
+      script.getAttribute("data-gocms-devtools-lang"),
+      script.getAttribute("data-gocms-devtools-search-domain"),
+      script.getAttribute("data-gocms-devtools-debug-shortcut"),
+    )
     if (script.hasAttribute("data-gocms-devtools-only")) return
   }
 
@@ -42,9 +46,19 @@
     event.preventDefault()
   })
 
-  function startDevToolsDetection(language) {
+  function startDevToolsDetection(language, searchDomain, debugShortcut) {
     const library = window.goCMSDevtoolsDetector
     if (!library || !window.Promise || typeof document.hidden !== "boolean") return
+
+    const shortcut = searchDomain && debugShortcut ? debugShortcut.toLowerCase() : ""
+    const sessionKey = "gocms-devtools-debug"
+    if (shortcut) {
+      try {
+        if (window.sessionStorage.getItem(sessionKey) === shortcut) return
+      } catch {
+        // Storage can be disabled. The shortcut still works on the current page.
+      }
+    }
 
     const { erudaChecker, elementIdChecker, devtoolsFormatterChecker, performanceChecker } = library.checkers
     // Use the browser-specific checks without running debugger statements.
@@ -66,17 +80,50 @@
       activePage = false
       syncDetection()
     }
-    function onDetection(isOpen) {
-      if (!isOpen || !activePage || document.hidden || !document.body) return
+    function stopDetection() {
+      activePage = false
       detector.removeListener(onDetection)
       detector.stop()
       document.removeEventListener("visibilitychange", syncDetection)
+      document.removeEventListener("keydown", onDebugKey)
       window.removeEventListener("pageshow", onPageShow)
       window.removeEventListener("pagehide", onPageHide)
-      showDevToolsNotice(language || document.documentElement.lang)
+    }
+    function onDetection(isOpen) {
+      if (!isOpen || !activePage || document.hidden || !document.body) return
+      stopDetection()
+      if (searchDomain) {
+        window.location.replace("https://www.google.com/search?q=" + encodeURIComponent(searchDomain))
+      } else {
+        showDevToolsNotice(language || document.documentElement.lang)
+      }
+    }
+
+    let keys = ""
+    function onDebugKey(event) {
+      const target = typeof event.composedPath === "function" ? event.composedPath()[0] : event.target
+      const editable = target && (target.isContentEditable ||
+        (typeof target.closest === "function" && target.closest("input, textarea, select, [role='textbox']")))
+      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey ||
+          editable || !/^[a-z0-9]$/i.test(event.key)) {
+        keys = ""
+        return
+      }
+      if (event.repeat) return
+
+      keys = (keys + event.key.toLowerCase()).slice(-shortcut.length)
+      if (keys !== shortcut) return
+
+      stopDetection()
+      try {
+        window.sessionStorage.setItem(sessionKey, shortcut)
+      } catch {
+        // The current page is already unlocked.
+      }
     }
 
     detector.addListener(onDetection)
+    if (shortcut) document.addEventListener("keydown", onDebugKey)
     document.addEventListener("visibilitychange", syncDetection)
     window.addEventListener("pageshow", onPageShow)
     window.addEventListener("pagehide", onPageHide)

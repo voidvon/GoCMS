@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -15,6 +16,8 @@ import (
 	"gocms/internal/security"
 	"gocms/internal/sitecontacts"
 )
+
+var devToolsDebugShortcutPattern = regexp.MustCompile(`^[a-zA-Z0-9]*$`)
 
 func (s *Server) currentAdmin(r *http.Request) *AdminUser {
 	if u, ok := r.Context().Value(contentScopeKey{}).(*AdminUser); ok && u != nil {
@@ -368,6 +371,18 @@ func (s *Server) adminSiteSettings(w http.ResponseWriter, r *http.Request) {
 		if value, ok := payload[db.DevToolsDetectionSetting]; ok && value != "true" && value != "false" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "开发者工具检测设置必须为 true 或 false"})
 			return
+		}
+		if value, ok := payload[db.DevToolsGoogleSearchSetting]; ok && value != "true" && value != "false" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "开发者工具检测后跳转设置必须为 true 或 false"})
+			return
+		}
+		if value, ok := payload[db.DevToolsDebugShortcutSetting]; ok {
+			shortcut := strings.TrimSpace(value)
+			if !devToolsDebugShortcutPattern.MatchString(shortcut) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "调试快捷键只能包含英文字母和数字"})
+				return
+			}
+			payload[db.DevToolsDebugShortcutSetting] = strings.ToLower(shortcut)
 		}
 		if err := db.SaveSiteSettingsForSite(r.Context(), s.database, siteID, payload); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)

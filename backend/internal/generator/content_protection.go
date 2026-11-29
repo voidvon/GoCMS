@@ -2,6 +2,7 @@ package generator
 
 import (
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -25,13 +26,29 @@ const (
 	protectedBodyEnd        = "<!--gocms-copy-end-->"
 	contentProtectionAsset  = "_gocms/content-protection.js"
 	devToolsDetectorAsset   = "_gocms/devtools-detector-2.0.25.js"
+	devToolsGoogleAsset     = "_gocms/content-protection-google-search.js"
+	devToolsSearchConfig    = "_gocms/devtools-search.json"
 	contentProtectionScript = `<script defer src="/` + contentProtectionAsset + `"`
 )
 
 var removeCopyMarkers = strings.NewReplacer(protectedBodyStart, "", protectedBodyEnd, "")
 
+type DevToolsSearch struct {
+	Domain        string `json:"domain"`
+	DebugShortcut string `json:"debug_shortcut,omitempty"`
+}
+
 func (c *content) addContentProtectionAssets() error {
 	detectDevTools := c.settings[db.DevToolsDetectionSetting] == "true"
+	redirect := detectDevTools && c.devToolsSearch.Domain != ""
+	var searchConfig []byte
+	if redirect {
+		var err error
+		searchConfig, err = json.Marshal(c.devToolsSearch)
+		if err != nil {
+			return err
+		}
+	}
 	assets := []struct {
 		path    string
 		source  string
@@ -39,6 +56,8 @@ func (c *content) addContentProtectionAssets() error {
 	}{
 		{contentProtectionAsset, contentProtectionJS, detectDevTools || c.settings[db.ContentCopyProtectionSetting] == "true"},
 		{devToolsDetectorAsset, devToolsDetectorJS, detectDevTools},
+		{devToolsGoogleAsset, contentProtectionJS, redirect},
+		{devToolsSearchConfig, string(searchConfig), redirect},
 	}
 	for _, asset := range assets {
 		if !asset.enabled {
@@ -58,7 +77,7 @@ func (c *content) protectPage(tmpl *template.Template, row Row, page string, det
 		marked = markProtectedBody(tmpl, row, page)
 	}
 	if c.settings[db.DevToolsDetectionSetting] == "true" {
-		return AddDevToolsDetection(marked, c.lang)
+		return AddDevToolsDetection(marked, c.lang, c.devToolsSearch)
 	}
 	if marked != page {
 		return insertContentProtectionScripts(marked, contentProtectionScript+`></script>`)
@@ -67,9 +86,17 @@ func (c *content) protectPage(tmpl *template.Template, row Row, page string, det
 }
 
 // AddDevToolsDetection adds the published detector and its page integration.
-func AddDevToolsDetection(page, language string) string {
-	scripts := `<script defer src="/` + devToolsDetectorAsset + `"></script>` +
-		contentProtectionScript
+func AddDevToolsDetection(page, language string, search DevToolsSearch) string {
+	scripts := `<script defer src="/` + devToolsDetectorAsset + `"></script>`
+	if search.Domain != "" {
+		// Published copies of the notice script can remain cached at its original URL.
+		scripts += `<script defer src="/` + devToolsGoogleAsset + `" data-gocms-devtools-search-domain="` + esc(search.Domain) + `"`
+		if search.DebugShortcut != "" {
+			scripts += ` data-gocms-devtools-debug-shortcut="` + esc(search.DebugShortcut) + `"`
+		}
+	} else {
+		scripts += contentProtectionScript
+	}
 	if !strings.Contains(page, protectedBodyStart) {
 		scripts += ` data-gocms-devtools-only`
 	}
@@ -77,15 +104,21 @@ func AddDevToolsDetection(page, language string) string {
 	return insertContentProtectionScripts(page, scripts)
 }
 
-// DevToolsDetectionPublished reports whether a public output directory has both scripts.
-func DevToolsDetectionPublished(web string) bool {
+// PublishedDevToolsDetection reports the detection mode active in an output directory.
+func PublishedDevToolsDetection(web string) (enabled bool, search DevToolsSearch) {
 	for _, asset := range []string{devToolsDetectorAsset, contentProtectionAsset} {
 		info, err := os.Stat(filepath.Join(web, filepath.FromSlash(asset)))
 		if err != nil || !info.Mode().IsRegular() {
-			return false
+			return false, DevToolsSearch{}
 		}
 	}
-	return true
+	config, err := os.ReadFile(filepath.Join(web, filepath.FromSlash(devToolsSearchConfig)))
+	if err == nil && json.Unmarshal(config, &search) == nil && search.Domain != "" {
+		if info, err := os.Stat(filepath.Join(web, filepath.FromSlash(devToolsGoogleAsset))); err == nil && info.Mode().IsRegular() {
+			return true, search
+		}
+	}
+	return true, DevToolsSearch{}
 }
 
 func insertContentProtectionScripts(page, scripts string) string {

@@ -282,7 +282,8 @@ func (p Publisher) generateIndexFiles(ctx context.Context, targetID, format stri
 				if len(target.Languages) > 0 {
 					language = target.Languages[0].Code
 				}
-				body = renderSitemapHTML(urls, language, DevToolsDetectionPublished(web))
+				detectDevTools, devToolsSearch := PublishedDevToolsDetection(web)
+				body = renderSitemapHTML(urls, language, detectDevTools, devToolsSearch)
 				body, err = consent.Process(body, privacy.Resolve(p.SiteID, language))
 			} else if format == "llms" {
 				body, err = renderLLMS(ctx, target.URL, urls, func(path string) (io.ReadCloser, error) { return os.Open(filepath.Join(web, filepath.FromSlash(path))) })

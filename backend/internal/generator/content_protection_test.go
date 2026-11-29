@@ -135,7 +135,7 @@ func TestDevToolsDetectionPublishesAcrossTheSite(t *testing.T) {
 	p := incrementalFixture(t)
 	ctx := context.Background()
 	if _, err := p.DB.Exec(`
-		UPDATE gocms_site SET domain = 'example.test' WHERE id = 1;
+		UPDATE gocms_site SET domain = 'http://www.example.test:8080' WHERE id = 1;
 		INSERT INTO gocms_language (code, name, path_prefix, site_mode, domain, output_dir) VALUES
 		('fr', 'Français', 'bonjour', 'subdir', '', ''), ('de', 'Deutsch', '', 'standalone', 'de.example.test', 'german')
 	`); err != nil {
@@ -151,11 +151,32 @@ func TestDevToolsDetectionPublishesAcrossTheSite(t *testing.T) {
 	if script := readGenerated(t, p.Web, devToolsDetectorAsset); script != devToolsDetectorJS {
 		t.Fatal("published detector bundle differs from the embedded file")
 	}
+	searchDomain := ""
+	debugShortcut := ""
 	assertDetection := func(root, name, language string) {
 		t.Helper()
 		page := readGenerated(t, root, name)
 		detectorIndex := strings.Index(page, "/"+devToolsDetectorAsset)
-		protectionIndex := strings.Index(page, "/"+contentProtectionAsset)
+		protectionAsset := contentProtectionAsset
+		if searchDomain != "" {
+			protectionAsset = devToolsGoogleAsset
+			if !strings.Contains(page, `data-gocms-devtools-search-domain="`+searchDomain+`"`) &&
+				!strings.Contains(page, `data-gocms-devtools-search-domain=`+searchDomain) {
+				t.Fatalf("%s: missing primary domain in detector script: %s", name, page)
+			}
+		} else if strings.Contains(page, "data-gocms-devtools-search-domain") {
+			t.Fatalf("%s: redirect should be opt-in: %s", name, page)
+		}
+		const shortcutAttribute = "data-gocms-devtools-debug-shortcut"
+		if debugShortcut != "" {
+			if !strings.Contains(page, shortcutAttribute+`="`+debugShortcut+`"`) &&
+				!strings.Contains(page, shortcutAttribute+`=`+debugShortcut) {
+				t.Fatalf("%s: missing debug shortcut in detector script: %s", name, page)
+			}
+		} else if strings.Contains(page, shortcutAttribute) {
+			t.Fatalf("%s: unexpected debug shortcut: %s", name, page)
+		}
+		protectionIndex := strings.Index(page, "/"+protectionAsset)
 		hasLanguage := strings.Contains(page, `data-gocms-devtools-lang="`+language+`"`) || strings.Contains(page, `data-gocms-devtools-lang=`+language+`>`)
 		if detectorIndex < 0 || protectionIndex <= detectorIndex || !hasLanguage {
 			t.Fatalf("%s: missing or incorrectly ordered detector scripts: %s", name, page)
@@ -174,6 +195,34 @@ func TestDevToolsDetectionPublishesAcrossTheSite(t *testing.T) {
 	standalone := p.LanguageTargetWeb(LanguageInfo{Code: "de", SiteMode: "standalone", OutputDir: "german"})
 	assertDetection(standalone, "index.html", "de")
 	assertDetection(standalone, "sitemap.html", "de")
+	if err := db.SaveSiteSettingsForSite(ctx, p.DB, 1, map[string]string{
+		db.DevToolsGoogleSearchSetting:  "true",
+		db.DevToolsDebugShortcutSetting: "testkey",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.GenerateContent(ctx, 301); err != nil {
+		t.Fatal(err)
+	}
+	assertDetection(p.Web, "entries/selected/index.html", "zh-CN")
+	if _, err := p.GenerateSitemap(ctx, SitemapHTML); err != nil {
+		t.Fatal(err)
+	}
+	assertDetection(p.Web, "sitemap.html", "zh-CN")
+	if _, err := p.Generate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	searchDomain = "www.example.test"
+	debugShortcut = "testkey"
+	for _, name := range []string{"index.html", "feed/p-930-2.html", "entries/selected/index.html", "sitemap.html"} {
+		assertDetection(p.Web, name, "zh-CN")
+	}
+	assertDetection(p.Web, "bonjour/index.html", "fr")
+	assertDetection(standalone, "index.html", "de")
+	assertDetection(standalone, "sitemap.html", "de")
+	if script := readGenerated(t, standalone, devToolsGoogleAsset); script != contentProtectionJS {
+		t.Fatal("standalone language did not receive the redirect script")
+	}
 	if _, err := p.GenerateSitemap(ctx, SitemapHTML); err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +243,7 @@ func TestDevToolsDetectionPublishesAcrossTheSite(t *testing.T) {
 		t.Fatal(err)
 	}
 	detail := readGenerated(t, p.Web, "entries/selected/index.html")
-	if !strings.Contains(detail, devToolsDetectorAsset) || !strings.Contains(detail, protectedBodyStart) || strings.Contains(detail, "data-gocms-devtools-only") {
+	if !strings.Contains(detail, devToolsGoogleAsset) || !strings.Contains(detail, protectedBodyStart) || strings.Contains(detail, "data-gocms-devtools-only") {
 		t.Fatalf("updated detail does not have both protection features: %s", detail)
 	}
 	assertDetection(p.Web, "index.html", "zh-CN")
@@ -206,6 +255,12 @@ func TestDevToolsDetectionPublishesAcrossTheSite(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(p.Web, devToolsDetectorAsset)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("disable and republish should remove the browser bundle: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(p.Web, devToolsGoogleAsset)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("disable and republish should remove the redirect script: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(p.Web, devToolsSearchConfig)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("disable and republish should remove the redirect configuration: %v", err)
 	}
 	if page := readGenerated(t, p.Web, "index.html"); strings.Contains(page, devToolsDetectorAsset) {
 		t.Fatal("disabling detection left a script reference on the homepage")

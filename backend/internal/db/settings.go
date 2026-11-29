@@ -11,6 +11,8 @@ const siteSettingsTable = "gocms_site_setting"
 const (
 	ContentCopyProtectionSetting = "content_copy_protection"
 	DevToolsDetectionSetting     = "devtools_detection"
+	DevToolsGoogleSearchSetting  = "devtools_google_search"
+	DevToolsDebugShortcutSetting = "devtools_debug_shortcut"
 )
 
 // EnsureSiteSettings creates and migrates the key/value store used for site-wide

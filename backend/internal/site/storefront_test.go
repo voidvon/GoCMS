@@ -32,6 +32,7 @@ func TestStorefrontUsesPublishedDevToolsDetectionForItsSite(t *testing.T) {
 	if err := db.SaveSiteSettingsForSite(ctx, database, 1, map[string]string{db.DevToolsDetectionSetting: "true"}); err != nil {
 		t.Fatal(err)
 	}
+	searchDomain := ""
 	assertPage := func(host, route string, want bool) {
 		t.Helper()
 		r := httptest.NewRequest(http.MethodGet, "http://"+host+route, nil)
@@ -39,6 +40,16 @@ func TestStorefrontUsesPublishedDevToolsDetectionForItsSite(t *testing.T) {
 		server.Handler().ServeHTTP(w, r)
 		if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "data-gocms-devtools-lang") != want {
 			t.Fatalf("%s%s: expected detection %t, got %d %s", host, route, want, w.Code, w.Body.String())
+		}
+		if want && searchDomain != "" {
+			if !strings.Contains(w.Body.String(), `data-gocms-devtools-search-domain="`+searchDomain+`"`) {
+				t.Fatalf("%s%s: missing primary domain in detector script: %s", host, route, w.Body.String())
+			}
+			if !strings.Contains(w.Body.String(), `data-gocms-devtools-debug-shortcut="testkey"`) {
+				t.Fatalf("%s%s: missing published debug shortcut: %s", host, route, w.Body.String())
+			}
+		} else if strings.Contains(w.Body.String(), "data-gocms-devtools-search-domain") {
+			t.Fatalf("%s%s: unexpected Google search: %s", host, route, w.Body.String())
 		}
 	}
 	assertPage("main.example.test", "/shop/cart", false)
@@ -55,5 +66,18 @@ func TestStorefrontUsesPublishedDevToolsDetectionForItsSite(t *testing.T) {
 	assertPage("main.example.test", "/shop/", true)
 	assertPage("main.example.test", "/shop/cart", true)
 	assertPage("main.example.test", "/shop/assets/main.js", false)
+	assertPage("other.example.test", "/shop/cart", false)
+	if err := db.SaveSiteSettingsForSite(ctx, database, 1, map[string]string{
+		db.DevToolsGoogleSearchSetting:  "true",
+		db.DevToolsDebugShortcutSetting: "testkey",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertPage("main.example.test", "/shop/cart", true)
+	if _, err := publisher.Generate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	searchDomain = "main.example.test"
+	assertPage("main.example.test", "/shop/cart", true)
 	assertPage("other.example.test", "/shop/cart", false)
 }

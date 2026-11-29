@@ -138,6 +138,7 @@ type content struct {
 	siteID           int64
 	mainOrigin       string
 	currentOrigin    string
+	devToolsSearch   DevToolsSearch
 	consentPolicy    consent.Policy
 	contactCards     []sitecontacts.Card
 	tables           map[string][]Row
@@ -882,9 +883,9 @@ func (p Publisher) generate(ctx context.Context, contentID int64) (report Report
 				SiteMode:   siteMode,
 				Domain:     domain,
 				OutputDir:  outDir,
-			})
 				id:         lr.n("id"),
 				sortOrder:  lr.n("sort_order"),
+			})
 		}
 	}
 	for _, lang := range enabledLanguages {
@@ -1016,6 +1017,13 @@ func (p Publisher) generate(ctx context.Context, contentID int64) (report Report
 
 	progress = Progress{Stage: "rendering"}
 	notify()
+	var devToolsSearch DevToolsSearch
+	if c.settings[db.DevToolsGoogleSearchSetting] == "true" {
+		devToolsSearch = DevToolsSearch{
+			Domain:        db.NormalizeDomain(c.mainOrigin),
+			DebugShortcut: c.settings[db.DevToolsDebugShortcutSetting],
+		}
+	}
 	for _, lang := range enabledLanguages {
 		c.lang = lang.Code
 		c.contactCards = contactLibrary.Resolve(contactSelections[lang.Code], contactSelections[fallbackLang])
@@ -1049,6 +1057,11 @@ func (p Publisher) generate(ctx context.Context, contentID int64) (report Report
 		if err != nil {
 			return report, err
 		}
+		c.devToolsSearch = devToolsSearch
+		if contentID != 0 {
+			// A single-page publish keeps the site's published detection action.
+			_, c.devToolsSearch = PublishedDevToolsDetection(target)
+		}
 		key := filepath.Clean(target) + ":" + lang.Code
 		c.beginPublication(contentID, previous[key])
 		if err = c.buildForLang(); err != nil {
@@ -1073,7 +1086,7 @@ func (p Publisher) generate(ctx context.Context, contentID int64) (report Report
 				if err != nil {
 					return report, err
 				}
-				c.pages["sitemap.html"] = renderSitemapHTML(langUrls, lang.Code, c.settings[db.DevToolsDetectionSetting] == "true")
+				c.pages["sitemap.html"] = renderSitemapHTML(langUrls, lang.Code, c.settings[db.DevToolsDetectionSetting] == "true", c.devToolsSearch)
 				xmlMap := renderSitemapXML(c.currentOrigin, langUrls)
 				c.pages["sitemap.xml"] = xmlMap
 				c.pages["Sitemap.xml"] = xmlMap
@@ -1115,7 +1128,7 @@ func (p Publisher) generate(ctx context.Context, contentID int64) (report Report
 		if err != nil {
 			return report, err
 		}
-		c.pages["sitemap.html"] = renderSitemapHTML(urls, defaultLang, c.settings[db.DevToolsDetectionSetting] == "true")
+		c.pages["sitemap.html"] = renderSitemapHTML(urls, defaultLang, c.settings[db.DevToolsDetectionSetting] == "true", c.devToolsSearch)
 		c.pages["sitemap.html"], err = consent.Process(c.pages["sitemap.html"], privacy.Resolve(siteID, defaultLang))
 		if err != nil {
 			return report, err
