@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type UIEvent } from "react"
+import { lazy, Suspense, useEffect, useRef, useState, type UIEvent } from "react"
 import {
   AlertTriangle,
   ArrowDown,
@@ -31,7 +31,10 @@ import {
 } from "@/lib/api"
 import { useSite } from "@/lib/site-context"
 import { getErrorMessage } from "@/lib/errors"
+import { formatGeoLocation } from "@/lib/geo"
 import { showError, showSuccess } from "@/components/app/admin-notifications"
+
+const VisitorGeoMap = lazy(() => import("@/components/app/visitor-geo-map").then((module) => ({ default: module.VisitorGeoMap })))
 import { Skeleton } from "@/components/ui/skeleton"
 import { TimeText } from "@/components/app/time-text"
 import { Badge } from "@/components/ui/badge"
@@ -400,6 +403,22 @@ export function DashboardPage({ user }: { user: AdminUser }) {
         </section>
       ) : null}
 
+      <Suspense
+        fallback={(
+          <Card>
+            <CardHeader><Skeleton className="h-5 w-40" /></CardHeader>
+            <CardContent><Skeleton className="h-[320px] w-full" /></CardContent>
+          </Card>
+        )}
+      >
+        <VisitorGeoMap
+          siteId={siteId}
+          timeWindow={timeWindow}
+          windowLabel={windowLabel}
+          revision={revision}
+        />
+      </Suspense>
+
       <section className="grid gap-4 lg:grid-cols-3">
         <Card className="flex h-[480px] min-h-0 flex-col lg:col-span-2">
           <CardHeader>
@@ -482,8 +501,13 @@ export function DashboardPage({ user }: { user: AdminUser }) {
                               {requestAddress}
                             </a>
                           </TableCell>
-                          <TableCell className="min-w-32 max-w-44 whitespace-normal break-all font-mono text-xs" title={item.last_ip || undefined}>
-                            {item.last_ip || "—"}
+                          <TableCell className="min-w-32 max-w-44 whitespace-normal break-all text-xs" title={item.last_ip || undefined}>
+                            <div className="font-mono">{item.last_ip || "—"}</div>
+                            {item.last_country_code ? (
+                              <div className="mt-0.5 truncate text-[11px] text-muted-foreground" title={formatGeoLocation(item.last_country_code, item.last_region, item.last_city)}>
+                                {formatGeoLocation(item.last_country_code, item.last_region, item.last_city)}
+                              </div>
+                            ) : null}
                           </TableCell>
                           <TableCell className="text-right font-medium">{formatNumber(item.hits)}</TableCell>
                           <TableCell className="text-right text-muted-foreground">{formatNumber(item.internal_hits)}</TableCell>

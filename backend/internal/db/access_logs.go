@@ -13,7 +13,11 @@ import (
 // dashboard. Rows are pruned by the access log maintenance loop.
 const AccessLogTable = "gocms_access_log"
 
+const legacyAccessLogColumns = `"site_id", "host", "day_key", "path", "query", "method", "status", "kind", "content_type", "ip",
+	"referer", "referer_host", "referer_kind", "user_agent", "agent_kind", "agent_label", "device_kind", "visited_at"`
+
 const AccessLogColumns = `"site_id", "host", "day_key", "path", "query", "method", "status", "kind", "content_type", "ip",
+	"country_code", "region", "city",
 	"referer", "referer_host", "referer_kind", "user_agent", "agent_kind", "agent_label", "device_kind", "visited_at"`
 
 // OpenAccessLogs opens a private database next to the business database and
@@ -101,8 +105,8 @@ func importAccessLogs(ctx context.Context, database *sql.DB, source, cutoff stri
 		return err
 	}
 	if affected == 1 {
-		if _, err := transaction.ExecContext(ctx, `INSERT INTO main."`+AccessLogTable+`" ("id", `+AccessLogColumns+`)
-			SELECT "id", `+AccessLogColumns+` FROM legacy_access."`+AccessLogTable+`" WHERE "visited_at" >= ?`, cutoff); err != nil {
+		if _, err := transaction.ExecContext(ctx, `INSERT INTO main."`+AccessLogTable+`" ("id", `+legacyAccessLogColumns+`)
+			SELECT "id", `+legacyAccessLogColumns+` FROM legacy_access."`+AccessLogTable+`" WHERE "visited_at" >= ?`, cutoff); err != nil {
 			return err
 		}
 	}
@@ -125,6 +129,9 @@ func EnsureAccessLog(ctx context.Context, database *sql.DB) error {
 		"kind" TEXT NOT NULL DEFAULT 'page',
 		"content_type" TEXT NOT NULL DEFAULT '',
 		"ip" TEXT NOT NULL DEFAULT '',
+		"country_code" TEXT NOT NULL DEFAULT '',
+		"region" TEXT NOT NULL DEFAULT '',
+		"city" TEXT NOT NULL DEFAULT '',
 		"referer" TEXT NOT NULL DEFAULT '',
 		"referer_host" TEXT NOT NULL DEFAULT '',
 		"referer_kind" TEXT NOT NULL DEFAULT 'none',
@@ -142,6 +149,11 @@ func EnsureAccessLog(ctx context.Context, database *sql.DB) error {
 	if err := ensureTableColumn(ctx, database, AccessLogTable, "host", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	for _, column := range []string{"country_code", "region", "city"} {
+		if err := ensureTableColumn(ctx, database, AccessLogTable, column, "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
 	indexes := []string{
 		`CREATE INDEX IF NOT EXISTS "idx_gocms_access_log_site_time" ON "` + AccessLogTable + `" ("site_id", "id" DESC)`,
 		`CREATE INDEX IF NOT EXISTS "idx_gocms_access_log_site_day" ON "` + AccessLogTable + `" ("site_id", "day_key")`,
@@ -150,6 +162,7 @@ func EnsureAccessLog(ctx context.Context, database *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS "idx_gocms_access_log_site_path" ON "` + AccessLogTable + `" ("site_id", "path", "status")`,
 		`CREATE INDEX IF NOT EXISTS "idx_gocms_access_log_site_host_path" ON "` + AccessLogTable + `" ("site_id", "host", "path", "status")`,
 		`CREATE INDEX IF NOT EXISTS "idx_gocms_access_log_site_ip" ON "` + AccessLogTable + `" ("site_id", "ip")`,
+		`CREATE INDEX IF NOT EXISTS "idx_gocms_access_log_site_country" ON "` + AccessLogTable + `" ("site_id", "country_code", "id" DESC)`,
 		`CREATE INDEX IF NOT EXISTS "idx_gocms_access_log_visited_at" ON "` + AccessLogTable + `" ("visited_at")`,
 	}
 	for _, statement := range indexes {

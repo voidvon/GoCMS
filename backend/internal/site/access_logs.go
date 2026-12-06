@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"gocms/internal/db"
+	"gocms/internal/security"
 )
 
 // Public access statistics. Every row is bound to a site, so the dashboard and
@@ -216,11 +217,13 @@ func (s *Server) recordAccessLog(request *http.Request, result *accessResponse) 
 		// Successful static assets are noise; only HTML pages are counted.
 		return
 	}
+	geo := accessLogGeoFromRequest(request)
 	event := accessLogEvent{
 		host: accessLogField(accessLogRequestHost(request), 1024), path: accessLogField(path, 8192),
 		query:  accessLogField(request.URL.RawQuery, accessLogQueryLimit),
 		method: request.Method, contentType: accessLogField(contentType, 256), kind: kind, status: status,
-		ip: clientIP(request), referer: accessLogField(strings.TrimSpace(request.Referer()), 8192),
+		ip: clientIP(request), countryCode: geo.countryCode, region: geo.region, city: geo.city,
+		referer:   accessLogField(strings.TrimSpace(request.Referer()), 8192),
 		userAgent: accessLogField(strings.TrimSpace(request.UserAgent()), 2048),
 		fetchSite: accessLogField(strings.TrimSpace(request.Header.Get("Sec-Fetch-Site")), 32), visited: time.Now(),
 	}
@@ -633,6 +636,63 @@ func deviceKindForAgent(lower string) string {
 	return "other"
 }
 
+// accessLogGeo holds visitor location hints supplied by a trusted reverse proxy
+// or CDN (such as Cloudflare's CF-IPCountry / CF-Region / CF-IPCity headers).
+type accessLogGeo struct {
+	countryCode string
+	region      string
+	city        string
+}
+
+func firstHeaderValue(request *http.Request, names ...string) string {
+	for _, name := range names {
+		if value := strings.TrimSpace(request.Header.Get(name)); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func normalizeAccessLogCountry(raw string) string {
+	code := strings.ToUpper(strings.TrimSpace(raw))
+	if len(code) != 2 || code == "XX" {
+		return ""
+	}
+	if code == "T1" {
+		return code
+	}
+	if code[0] < 'A' || code[0] > 'Z' || code[1] < 'A' || code[1] > 'Z' {
+		return ""
+	}
+	return code
+}
+
+func sanitizeAccessLogGeoLabel(raw string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, raw)
+	cleaned = strings.Join(strings.Fields(cleaned), " ")
+	return accessLogField(cleaned, 128)
+}
+
+func accessLogGeoFromRequest(request *http.Request) accessLogGeo {
+	if request == nil || !security.FromTrustedProxy(request) {
+		return accessLogGeo{}
+	}
+	country := normalizeAccessLogCountry(firstHeaderValue(request, "CF-IPCountry", "X-Country-Code"))
+	if country == "" {
+		return accessLogGeo{}
+	}
+	return accessLogGeo{
+		countryCode: country,
+		region:      sanitizeAccessLogGeoLabel(firstHeaderValue(request, "CF-Region", "X-Region-Name")),
+		city:        sanitizeAccessLogGeoLabel(firstHeaderValue(request, "CF-IPCity", "X-City-Name")),
+	}
+}
+
 // AccessLogItem is one public request row.
 type AccessLogItem struct {
 	ID          int64  `json:"id"`
@@ -646,6 +706,9 @@ type AccessLogItem struct {
 	Kind        string `json:"kind"`
 	ContentType string `json:"content_type"`
 	IP          string `json:"ip"`
+	CountryCode string `json:"country_code"`
+	Region      string `json:"region"`
+	City        string `json:"city"`
 	Referer     string `json:"referer"`
 	RefererHost string `json:"referer_host"`
 	RefererKind string `json:"referer_kind"`
@@ -696,8 +759,40 @@ type AccessLogErrorStat struct {
 	LastVisitedAt   string `json:"last_visited_at"`
 	LastIP          string `json:"last_ip"`
 	LastIPBlocked   bool   `json:"last_ip_blocked"`
+	LastCountryCode string `json:"last_country_code"`
+	LastRegion      string `json:"last_region"`
+	LastCity        string `json:"last_city"`
 	LastReferer     string `json:"last_referer"`
 	LastRefererKind string `json:"last_referer_kind"`
+}
+
+// AccessLogGeoCityStat is one city/region breakdown entry inside a country.
+type AccessLogGeoCityStat struct {
+	Region   string `json:"region"`
+	City     string `json:"city"`
+	Visits   int64  `json:"visits"`
+	Visitors int64  `json:"visitors"`
+}
+
+// AccessLogGeoCountryStat is one country row for the world map heatmap.
+type AccessLogGeoCountryStat struct {
+	CountryCode string                 `json:"country_code"`
+	Visits      int64                  `json:"visits"`
+	Visitors    int64                  `json:"visitors"`
+	TopCities   []AccessLogGeoCityStat `json:"top_cities"`
+}
+
+// AccessLogGeoSummary aggregates visitor geography for one site and window.
+type AccessLogGeoSummary struct {
+	SiteID          int64                     `json:"site_id"`
+	Mode            string                    `json:"mode"`
+	TotalVisits     int64                     `json:"total_visits"`
+	TotalVisitors   int64                     `json:"total_visitors"`
+	LocatedVisits   int64                     `json:"located_visits"`
+	LocatedVisitors int64                     `json:"located_visitors"`
+	UnknownVisits   int64                     `json:"unknown_visits"`
+	UnknownVisitors int64                     `json:"unknown_visitors"`
+	Countries       []AccessLogGeoCountryStat `json:"countries"`
 }
 
 // AccessLogStatusStat is one row of the error status distribution.
@@ -723,6 +818,7 @@ type AccessLogFilter struct {
 	AgentKind   string
 	DeviceKind  string
 	RefererKind string
+	CountryCode string
 	Window      string
 	Sort        string
 	Path        string
@@ -739,6 +835,7 @@ func parseAccessLogFilter(values url.Values) AccessLogFilter {
 		AgentKind:   strings.ToLower(strings.TrimSpace(values.Get("agent_kind"))),
 		DeviceKind:  strings.ToLower(strings.TrimSpace(values.Get("device_kind"))),
 		RefererKind: strings.ToLower(strings.TrimSpace(values.Get("referer_kind"))),
+		CountryCode: strings.ToUpper(strings.TrimSpace(values.Get("country_code"))),
 		Window:      strings.ToLower(strings.TrimSpace(values.Get("window"))),
 		Sort:        strings.ToLower(strings.TrimSpace(values.Get("sort"))),
 		Path:        strings.TrimSpace(values.Get("path")),
@@ -777,6 +874,13 @@ func normalizeAccessLogFilter(filter AccessLogFilter) AccessLogFilter {
 	}
 	if !accessLogSorts[filter.Sort] {
 		filter.Sort = ""
+	}
+	if filter.CountryCode != "" && filter.CountryCode != "ALL" {
+		if filter.CountryCode != "UNKNOWN" {
+			filter.CountryCode = normalizeAccessLogCountry(filter.CountryCode)
+		}
+	} else {
+		filter.CountryCode = ""
 	}
 	if len(filter.Path) > 300 {
 		filter.Path = filter.Path[:300]
@@ -851,6 +955,12 @@ func (s *Server) buildAccessLogWhereAt(siteID int64, filter AccessLogFilter, now
 		clauses = append(clauses, `"referer_kind" = ?`)
 		args = append(args, filter.RefererKind)
 	}
+	if filter.CountryCode == "UNKNOWN" {
+		clauses = append(clauses, `"country_code" = ''`)
+	} else if filter.CountryCode != "" {
+		clauses = append(clauses, `"country_code" = ?`)
+		args = append(args, filter.CountryCode)
+	}
 	if filter.Path != "" {
 		clauses = append(clauses, `"path" LIKE ? ESCAPE '\'`)
 		args = append(args, "%"+escapeAccessLogLike(filter.Path)+"%")
@@ -865,8 +975,8 @@ func (s *Server) buildAccessLogWhereAt(siteID int64, filter AccessLogFilter, now
 	}
 	if filter.Search != "" {
 		pattern := "%" + escapeAccessLogLike(filter.Search) + "%"
-		clauses = append(clauses, `("path" LIKE ? ESCAPE '\' OR "referer" LIKE ? ESCAPE '\' OR "user_agent" LIKE ? ESCAPE '\' OR "agent_label" LIKE ? ESCAPE '\')`)
-		args = append(args, pattern, pattern, pattern, pattern)
+		clauses = append(clauses, `("path" LIKE ? ESCAPE '\' OR "referer" LIKE ? ESCAPE '\' OR "user_agent" LIKE ? ESCAPE '\' OR "agent_label" LIKE ? ESCAPE '\' OR "country_code" LIKE ? ESCAPE '\' OR "region" LIKE ? ESCAPE '\' OR "city" LIKE ? ESCAPE '\')`)
+		args = append(args, pattern, pattern, pattern, pattern, pattern, pattern, pattern)
 	}
 	return strings.Join(clauses, " AND "), args
 }
@@ -1043,7 +1153,7 @@ func (s *Server) listAccessLogs(ctx context.Context, siteID int64, filter Access
 	offset := (page - 1) * pageSize
 	queryArgs := append(append([]any{}, args...), pageSize, offset)
 	rows, err := s.accessLogDB().QueryContext(ctx, `SELECT "id", "site_id", "host", "day_key", "path", "query", "method", "status", "kind",
-			"content_type", "ip", "referer", "referer_host", "referer_kind", "user_agent", "agent_kind", "agent_label", "device_kind", "visited_at"
+			"content_type", "ip", "country_code", "region", "city", "referer", "referer_host", "referer_kind", "user_agent", "agent_kind", "agent_label", "device_kind", "visited_at"
 		FROM "`+db.AccessLogTable+`" WHERE `+where+` ORDER BY "id" DESC LIMIT ? OFFSET ?`, queryArgs...)
 	if err != nil {
 		return nil, 0, err
@@ -1054,7 +1164,7 @@ func (s *Server) listAccessLogs(ctx context.Context, siteID int64, filter Access
 		var item AccessLogItem
 		var visited sql.NullString
 		if err := rows.Scan(&item.ID, &item.SiteID, &item.Host, &item.DayKey, &item.Path, &item.Query, &item.Method, &item.Status, &item.Kind,
-			&item.ContentType, &item.IP, &item.Referer, &item.RefererHost, &item.RefererKind, &item.UserAgent, &item.AgentKind, &item.AgentLabel, &item.DeviceKind, &visited); err != nil {
+			&item.ContentType, &item.IP, &item.CountryCode, &item.Region, &item.City, &item.Referer, &item.RefererHost, &item.RefererKind, &item.UserAgent, &item.AgentKind, &item.AgentLabel, &item.DeviceKind, &visited); err != nil {
 			return nil, 0, err
 		}
 		item.VisitedAt = s.accessLogs.formatVisited(visited.String)
@@ -1107,7 +1217,7 @@ func (s *Server) queryAccessLogErrorGroups(ctx context.Context, siteID int64, wh
 			l."host", l."path", l."status", COUNT(*), COUNT(DISTINCT l."ip"),
 			COALESCE(SUM(CASE WHEN l."referer_kind" = 'internal' THEN 1 ELSE 0 END), 0),
 			MAX(l."visited_at"),
-			COALESCE((SELECT x."ip" FROM "`+db.AccessLogTable+`" x
+			COALESCE((SELECT x."ip" || char(31) || x."country_code" || char(31) || x."region" || char(31) || x."city" FROM "`+db.AccessLogTable+`" x
 				WHERE `+where+` AND x."host" = l."host" AND x."path" = l."path" AND x."status" = l."status"
 				ORDER BY x."visited_at" DESC, x."id" DESC LIMIT 1), ''),
 			COALESCE((SELECT x."referer" FROM "`+db.AccessLogTable+`" x
@@ -1128,8 +1238,24 @@ func (s *Server) queryAccessLogErrorGroups(ctx context.Context, siteID int64, wh
 	for rows.Next() {
 		var item AccessLogErrorStat
 		var last sql.NullString
-		if err := rows.Scan(&item.Host, &item.Path, &item.Status, &item.Hits, &item.UniqueIPs, &item.InternalHits, &last, &item.LastIP, &item.LastReferer, &item.LastRefererKind); err != nil {
+		var lastSource string
+		if err := rows.Scan(&item.Host, &item.Path, &item.Status, &item.Hits, &item.UniqueIPs, &item.InternalHits, &last, &lastSource, &item.LastReferer, &item.LastRefererKind); err != nil {
 			return nil, err
+		}
+		if lastSource != "" {
+			parts := strings.Split(lastSource, "\x1f")
+			if len(parts) > 0 {
+				item.LastIP = parts[0]
+			}
+			if len(parts) > 1 {
+				item.LastCountryCode = parts[1]
+			}
+			if len(parts) > 2 {
+				item.LastRegion = parts[2]
+			}
+			if len(parts) > 3 {
+				item.LastCity = parts[3]
+			}
 		}
 		item.LastVisitedAt = s.accessLogs.formatVisited(last.String)
 		if ip, err := netip.ParseAddr(item.LastIP); err != nil || ip.Zone() != "" {
@@ -1191,6 +1317,131 @@ func (s *Server) listAccessLogPages(ctx context.Context, siteID int64, filter Ac
 		return nil, 0, err
 	}
 	return items, total, nil
+}
+
+const accessLogGeoMaxCitiesPerCountry = 8
+
+func normalizeAccessLogGeoMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "visitors":
+		return "visitors"
+	case "all", "errors", "bots":
+		return strings.ToLower(strings.TrimSpace(mode))
+	default:
+		return "visitors"
+	}
+}
+
+func (s *Server) accessLogGeoSummary(ctx context.Context, siteID int64, filter AccessLogFilter, mode string) (AccessLogGeoSummary, error) {
+	resolvedMode := normalizeAccessLogGeoMode(mode)
+	summary := AccessLogGeoSummary{
+		SiteID:    siteID,
+		Mode:      resolvedMode,
+		Countries: []AccessLogGeoCountryStat{},
+	}
+	if s.accessLogDB() == nil {
+		return summary, errors.New("access log database is unavailable")
+	}
+	filter = normalizeAccessLogFilter(filter)
+	where, args := s.buildAccessLogWhere(siteID, AccessLogFilter{Window: filter.Window})
+	switch resolvedMode {
+	case "visitors":
+		where += ` AND "kind" = 'page' AND "agent_kind" <> 'bot'`
+	case "errors":
+		where += ` AND "status" >= 400`
+	case "bots":
+		where += ` AND "agent_kind" = 'bot'`
+	}
+	var totals struct {
+		totalVisits     sql.NullInt64
+		totalVisitors   sql.NullInt64
+		locatedVisits   sql.NullInt64
+		locatedVisitors sql.NullInt64
+		unknownVisits   sql.NullInt64
+		unknownVisitors sql.NullInt64
+	}
+	if err := s.accessLogDB().QueryRowContext(ctx, `SELECT
+			COUNT(*),
+			COUNT(DISTINCT CASE WHEN "ip" <> '' THEN "ip" END),
+			COALESCE(SUM(CASE WHEN "country_code" <> '' THEN 1 ELSE 0 END), 0),
+			COUNT(DISTINCT CASE WHEN "country_code" <> '' AND "ip" <> '' THEN "ip" END),
+			COALESCE(SUM(CASE WHEN "country_code" = '' THEN 1 ELSE 0 END), 0),
+			COUNT(DISTINCT CASE WHEN "country_code" = '' AND "ip" <> '' THEN "ip" END)
+		FROM "`+db.AccessLogTable+`" WHERE `+where, args...).Scan(
+		&totals.totalVisits, &totals.totalVisitors,
+		&totals.locatedVisits, &totals.locatedVisitors,
+		&totals.unknownVisits, &totals.unknownVisitors,
+	); err != nil {
+		return summary, err
+	}
+	summary.TotalVisits = totals.totalVisits.Int64
+	summary.TotalVisitors = totals.totalVisitors.Int64
+	summary.LocatedVisits = totals.locatedVisits.Int64
+	summary.LocatedVisitors = totals.locatedVisitors.Int64
+	summary.UnknownVisits = totals.unknownVisits.Int64
+	summary.UnknownVisitors = totals.unknownVisitors.Int64
+	if summary.LocatedVisits == 0 {
+		return summary, nil
+	}
+
+	countryRows, err := s.accessLogDB().QueryContext(ctx, `SELECT
+			"country_code",
+			COUNT(*),
+			COUNT(DISTINCT CASE WHEN "ip" <> '' THEN "ip" END)
+		FROM "`+db.AccessLogTable+`"
+		WHERE `+where+` AND "country_code" <> ''
+		GROUP BY "country_code"
+		ORDER BY COUNT(DISTINCT CASE WHEN "ip" <> '' THEN "ip" END) DESC, COUNT(*) DESC, "country_code" ASC`, args...)
+	if err != nil {
+		return summary, err
+	}
+	countryIndex := map[string]int{}
+	for countryRows.Next() {
+		var item AccessLogGeoCountryStat
+		if scanErr := countryRows.Scan(&item.CountryCode, &item.Visits, &item.Visitors); scanErr != nil {
+			_ = countryRows.Close()
+			return summary, scanErr
+		}
+		item.TopCities = []AccessLogGeoCityStat{}
+		countryIndex[item.CountryCode] = len(summary.Countries)
+		summary.Countries = append(summary.Countries, item)
+	}
+	if err := countryRows.Err(); err != nil {
+		_ = countryRows.Close()
+		return summary, err
+	}
+	_ = countryRows.Close()
+
+	cityRows, err := s.accessLogDB().QueryContext(ctx, `SELECT
+			"country_code",
+			"region",
+			"city",
+			COUNT(*),
+			COUNT(DISTINCT CASE WHEN "ip" <> '' THEN "ip" END)
+		FROM "`+db.AccessLogTable+`"
+		WHERE `+where+` AND "country_code" <> '' AND ("city" <> '' OR "region" <> '')
+		GROUP BY "country_code", "region", "city"
+		ORDER BY "country_code" ASC, COUNT(DISTINCT CASE WHEN "ip" <> '' THEN "ip" END) DESC, COUNT(*) DESC, "city" ASC, "region" ASC`, args...)
+	if err != nil {
+		return summary, err
+	}
+	defer cityRows.Close()
+	for cityRows.Next() {
+		var code string
+		var city AccessLogGeoCityStat
+		if scanErr := cityRows.Scan(&code, &city.Region, &city.City, &city.Visits, &city.Visitors); scanErr != nil {
+			return summary, scanErr
+		}
+		idx, ok := countryIndex[code]
+		if !ok || len(summary.Countries[idx].TopCities) >= accessLogGeoMaxCitiesPerCountry {
+			continue
+		}
+		summary.Countries[idx].TopCities = append(summary.Countries[idx].TopCities, city)
+	}
+	if err := cityRows.Err(); err != nil {
+		return summary, err
+	}
+	return summary, nil
 }
 
 // cleanupAccessLogs prunes expired rows in short transactions so requests can

@@ -48,6 +48,50 @@ func TestEnsureAccessLogAddsHostToExistingTable(t *testing.T) {
 	}
 }
 
+func TestEnsureAccessLogAddsGeoColumnsToExistingTable(t *testing.T) {
+	database, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	ctx := context.Background()
+	if err := EnsureAccessLog(ctx, database); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`DROP INDEX IF EXISTS "idx_gocms_access_log_site_country"`,
+		`ALTER TABLE "` + AccessLogTable + `" DROP COLUMN "country_code"`,
+		`ALTER TABLE "` + AccessLogTable + `" DROP COLUMN "region"`,
+		`ALTER TABLE "` + AccessLogTable + `" DROP COLUMN "city"`,
+	} {
+		if _, err := database.ExecContext(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := EnsureAccessLog(ctx, database); err != nil {
+		t.Fatal(err)
+	}
+	for _, column := range []string{"country_code", "region", "city"} {
+		var count int
+		if err := database.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('`+AccessLogTable+`') WHERE name = ?`, column).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 1 {
+			t.Fatalf("%s column count = %d, want 1", column, count)
+		}
+	}
+	if _, err := database.ExecContext(ctx, `INSERT INTO "`+AccessLogTable+`" ("site_id", "path") VALUES (1, '/legacy-geo')`); err != nil {
+		t.Fatal(err)
+	}
+	var country, region, city string
+	if err := database.QueryRowContext(ctx, `SELECT "country_code", "region", "city" FROM "`+AccessLogTable+`" WHERE "path" = '/legacy-geo'`).Scan(&country, &region, &city); err != nil {
+		t.Fatal(err)
+	}
+	if country != "" || region != "" || city != "" {
+		t.Fatalf("legacy row geo = (%q, %q, %q), want all empty", country, region, city)
+	}
+}
+
 func TestOpenAccessLogsMigratesRetainedRowsOnce(t *testing.T) {
 	ctx := context.Background()
 	business, err := Open(filepath.Join(t.TempDir(), "site #1.db"))

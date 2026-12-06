@@ -239,8 +239,39 @@ export type AccessLogErrorStat = {
   last_ip_blocked: boolean
   // RFC3339 UTC instant; render with the shared TimeText component.
   last_visited_at: string
+  last_country_code?: string
+  last_region?: string
+  last_city?: string
   last_referer: string
   last_referer_kind: string
+}
+
+export type AccessLogGeoMode = "visitors" | "all" | "errors" | "bots"
+
+export type AccessLogGeoCityStat = {
+  region: string
+  city: string
+  visits: number
+  visitors: number
+}
+
+export type AccessLogGeoCountryStat = {
+  country_code: string
+  visits: number
+  visitors: number
+  top_cities: AccessLogGeoCityStat[]
+}
+
+export type AccessLogGeoSummary = {
+  site_id: number
+  mode: AccessLogGeoMode
+  total_visits: number
+  total_visitors: number
+  located_visits: number
+  located_visitors: number
+  unknown_visits: number
+  unknown_visitors: number
+  countries: AccessLogGeoCountryStat[]
 }
 
 export type AccessLogStatusStat = { status: number; hits: number }
@@ -264,6 +295,9 @@ export type AccessLogItem = {
   kind: string
   content_type: string
   ip: string
+  country_code: string
+  region: string
+  city: string
   referer: string
   referer_host: string
   referer_kind: string
@@ -282,6 +316,7 @@ export type AccessLogFilters = {
   agent_kind?: string
   device_kind?: string
   referer_kind?: string
+  country_code?: string
   window?: string
   path?: string
   path_prefix?: string
@@ -312,6 +347,16 @@ export function getAccessLogErrors(filters: AccessLogFilters, init: RequestInit 
 export function getAccessLogPages(filters: Pick<AccessLogFilters, "limit" | "offset" | "window">, init: RequestInit = {}) {
   return request<{ items: AccessLogPageStat[]; total: number; offset: number; limit: number; site_id: number }>(
     `/api/admin/access-logs/pages${query({ ...filters })}`,
+    init,
+  )
+}
+
+export function getAccessLogGeo(
+  filters: { window?: string; mode?: AccessLogGeoMode },
+  init: RequestInit = {},
+) {
+  return request<AccessLogGeoSummary>(
+    `/api/admin/access-logs/geo${query({ ...filters })}`,
     init,
   )
 }

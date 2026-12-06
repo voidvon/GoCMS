@@ -177,3 +177,29 @@ func (s *Server) adminAccessLogPages(response http.ResponseWriter, request *http
 		"site_id": siteID,
 	})
 }
+
+// adminAccessLogGeo aggregates visitor geography by country (and top cities
+// when provided by a trusted reverse proxy/CDN) for the active site.
+func (s *Server) adminAccessLogGeo(response http.ResponseWriter, request *http.Request) {
+	if !s.requireAccessLogDB(response) {
+		return
+	}
+	if request.Method != http.MethodGet {
+		methodNotAllowed(response)
+		return
+	}
+	user := s.currentAdmin(request)
+	siteID, err := s.resolveSiteID(request, user)
+	if err != nil || siteID <= 0 {
+		writeJSON(response, http.StatusForbidden, map[string]string{"error": "无权访问该站点统计"})
+		return
+	}
+	mode := request.URL.Query().Get("mode")
+	summary, err := s.accessLogGeoSummary(request.Context(), siteID, parseAccessLogFilter(request.URL.Query()), mode)
+	if err != nil {
+		accountError(response, err)
+		return
+	}
+	response.Header().Set("Cache-Control", "private, no-store")
+	writeJSON(response, http.StatusOK, summary)
+}

@@ -22,12 +22,13 @@ const (
 	accessLogBatchSize     = 100
 	accessLogFlushInterval = 200 * time.Millisecond
 	insertAccessLog        = `INSERT INTO "` + db.AccessLogTable + `" (` + db.AccessLogColumns + `)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 )
 
 type accessLogEvent struct {
 	host, path, query, method, contentType, kind string
-	ip, referer, userAgent, fetchSite            string
+	ip, countryCode, region, city                string
+	referer, userAgent, fetchSite                string
 	status                                       int
 	visited                                      time.Time
 }
@@ -256,7 +257,8 @@ func (s *Server) accessLogEventArgs(ctx context.Context, event accessLogEvent) [
 	refererKind := s.classifyAccessLogReferer(ctx, event.host, event.fetchSite, site, siteID, domains, refererHost, event.referer, event.status)
 	agent := summarizeUserAgent(event.userAgent)
 	return []any{siteID, event.host, s.accessLogs.dayKey(event.visited), event.path, event.query, event.method,
-		event.status, event.kind, event.contentType, event.ip, event.referer, refererHost, refererKind, event.userAgent,
+		event.status, event.kind, event.contentType, event.ip, event.countryCode, event.region, event.city,
+		event.referer, refererHost, refererKind, event.userAgent,
 		agent.Kind, agent.Label, agent.Device, event.visited.UTC().Format(accessLogTimestampLayout)}
 }
 

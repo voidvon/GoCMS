@@ -237,12 +237,23 @@ func ResolveIP(r *http.Request, proxies []string) netip.Addr {
 }
 
 type ipKey struct{}
+type trustedProxyKey struct{}
 
 func ClientIP(r *http.Request) string {
 	if ip, ok := r.Context().Value(ipKey{}).(netip.Addr); ok && ip.IsValid() {
 		return ip.String()
 	}
 	return directAddr(r.RemoteAddr).String()
+}
+
+// FromTrustedProxy reports whether the TCP peer of the request belongs to the
+// administrator-configured trusted proxy networks.
+func FromTrustedProxy(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	ok, _ := r.Context().Value(trustedProxyKey{}).(bool)
+	return ok
 }
 
 // RequestHost is shared with the public router, so proxy host selection cannot
@@ -410,8 +421,12 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 			http.Error(w, "安全防护暂时不可用", http.StatusServiceUnavailable)
 			return
 		}
+		peer := directAddr(r.RemoteAddr)
+		fromTrustedProxy := peer.IsValid() && trusted(peer, v.platform.TrustedProxies)
 		ip := ResolveIP(r, v.platform.TrustedProxies)
-		r = r.WithContext(context.WithValue(r.Context(), ipKey{}, ip))
+		ctx := context.WithValue(r.Context(), ipKey{}, ip)
+		ctx = context.WithValue(ctx, trustedProxyKey{}, fromTrustedProxy)
+		r = r.WithContext(ctx)
 		selector := r.URL.Query().Get("site_id")
 		if selector == "" {
 			selector = r.Header.Get("X-Site-Id")

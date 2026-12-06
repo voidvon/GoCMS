@@ -334,6 +334,8 @@ func (s *Server) serveHTTP(response http.ResponseWriter, request *http.Request) 
 		s.adminAccessLogErrors(response, request)
 	case "/api/admin/access-logs/pages":
 		s.adminAccessLogPages(response, request)
+	case "/api/admin/access-logs/geo":
+		s.adminAccessLogGeo(response, request)
 	case accessLogClearRoute:
 		s.adminAccessLogClear(response, request)
 	case "/api/admin/content":

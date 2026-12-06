@@ -11,6 +11,7 @@ import {
   type AdminUser,
 } from "@/lib/api"
 import { useSite } from "@/lib/site-context"
+import { formatCountryName, formatGeoLocation } from "@/lib/geo"
 import { showError, showSuccess } from "@/components/app/admin-notifications"
 import { TimeText } from "@/components/app/time-text"
 import { Badge } from "@/components/ui/badge"
@@ -121,6 +122,7 @@ export function TrafficPage({ user }: { user: AdminUser }) {
   const [refererKind, setRefererKind] = useState("all")
   const [path, setPath] = useState("")
   const [ip, setIp] = useState("")
+  const [countryCode, setCountryCode] = useState("")
   const [search, setSearch] = useState("")
   const [page, setPage] = useState(1)
   const [revision, setRevision] = useState(0)
@@ -142,9 +144,10 @@ export function TrafficPage({ user }: { user: AdminUser }) {
       referer_kind: refererKind === "all" ? undefined : refererKind,
       path: path || undefined,
       ip: ip || undefined,
+      country_code: countryCode.trim() ? countryCode.trim().toUpperCase() : undefined,
       q: search || undefined,
     }),
-    [timeWindow, kind, statusMode, agentKind, deviceKind, refererKind, path, ip, search]
+    [timeWindow, kind, statusMode, agentKind, deviceKind, refererKind, path, ip, countryCode, search]
   )
 
   // Loading is derived from the request key so switching filters or pages never
@@ -237,7 +240,7 @@ export function TrafficPage({ user }: { user: AdminUser }) {
     }
   }
 
-  const activeFilterCount = [kind, statusMode, agentKind, deviceKind, refererKind].filter((value) => value !== "all").length + (path ? 1 : 0) + (ip ? 1 : 0) + (search ? 1 : 0)
+  const activeFilterCount = [kind, statusMode, agentKind, deviceKind, refererKind].filter((value) => value !== "all").length + (path ? 1 : 0) + (ip ? 1 : 0) + (countryCode.trim() ? 1 : 0) + (search ? 1 : 0)
 
   return (
     <div className="space-y-4 lg:flex lg:h-full lg:min-h-0 lg:flex-col lg:space-y-0 lg:gap-4">
@@ -318,10 +321,17 @@ export function TrafficPage({ user }: { user: AdminUser }) {
           className="h-8 w-[140px]"
         />
         <Input
+          value={countryCode}
+          onChange={(event) => { setCountryCode(event.target.value); setPage(1) }}
+          placeholder="国家代码（如 US）"
+          className="h-8 w-[135px] uppercase"
+          aria-label="国家代码筛选"
+        />
+        <Input
           value={search}
           onChange={(event) => { setSearch(event.target.value); setPage(1) }}
-          placeholder="搜索 UA / 来源"
-          className="h-8 w-[160px]"
+          placeholder="搜索 UA / 城市 / 来源"
+          className="h-8 w-[170px]"
         />
         <Button variant="outline" size="sm" onClick={() => setRevision((value) => value + 1)} disabled={loading}>
           <RefreshCw className={loading ? "animate-spin" : undefined} />
@@ -360,13 +370,14 @@ export function TrafficPage({ user }: { user: AdminUser }) {
               <TableHead className="w-[130px]">客户端</TableHead>
               <TableHead className="w-[90px]">设备</TableHead>
               <TableHead className="w-[130px]">访客 IP</TableHead>
+              <TableHead className="w-[150px]">地区</TableHead>
               <TableHead className="w-[150px]">来源</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {items.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={8} className="py-10 text-center text-sm text-muted-foreground">
+                <TableCell colSpan={9} className="py-10 text-center text-sm text-muted-foreground">
                   {loading ? "加载中…" : "当前筛选条件下没有访问记录。"}
                 </TableCell>
               </TableRow>
@@ -393,6 +404,27 @@ export function TrafficPage({ user }: { user: AdminUser }) {
                     {item.device_kind === "desktop" ? "桌面" : item.device_kind === "mobile" ? "手机" : item.device_kind === "tablet" ? "平板" : "其他"}
                   </TableCell>
                   <TableCell className="font-mono text-xs text-muted-foreground">{item.ip}</TableCell>
+                  <TableCell className="max-w-[160px] text-xs" title={formatGeoLocation(item.country_code, item.region, item.city) || undefined}>
+                    {item.country_code ? (
+                      <button
+                        type="button"
+                        className="flex max-w-full flex-col items-start text-left hover:underline"
+                        onClick={() => { setCountryCode(item.country_code); setPage(1) }}
+                      >
+                        <span className="flex items-center gap-1">
+                          <span className="truncate">{formatCountryName(item.country_code)}</span>
+                          <span className="font-mono text-[10px] text-muted-foreground">{item.country_code}</span>
+                        </span>
+                        {item.city || item.region ? (
+                          <span className="max-w-[150px] truncate text-[11px] text-muted-foreground">
+                            {[item.region, item.city].filter((part, idx, arr) => part && arr.indexOf(part) === idx).join(" · ")}
+                          </span>
+                        ) : null}
+                      </button>
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </TableCell>
                   <TableCell className="max-w-[180px] truncate text-xs text-muted-foreground" title={item.referer}>
                     {item.referer_host ? (
                       <span className="flex items-center gap-1.5">
