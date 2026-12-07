@@ -2,8 +2,8 @@
  * GoCMS k6 混合并发与阶梯压测脚本
  *
  * 使用步骤：
- * 1. 生成隔离沙盒：
- *    cd backend && go run -tags nodynamic ./cmd/bench-seed -dir /tmp/gocms-k6
+ * 1. 生成隔离沙盒（可选 -scale small|medium|large）：
+ *    cd backend && go run -tags nodynamic ./cmd/bench-seed -dir /tmp/gocms-k6 -scale medium
  * 2. 启动编译好的 ./bin/site 指向该沙盒目录（端口如 18090）
  * 3. 执行 k6 压测：
  *    BASE_URL=http://127.0.0.1:18090 MANIFEST=/tmp/gocms-k6/bench-manifest.json k6 run scripts/bench/k6-scenarios.js

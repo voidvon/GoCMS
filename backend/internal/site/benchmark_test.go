@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -811,5 +813,203 @@ func BenchmarkMixedWorkload(b *testing.B) {
 
 		cancel()
 		wg.Wait()
+	})
+
+	b.Run("DuringFullSitePublish", func(b *testing.B) {
+		ctx, cancel := context.WithCancel(context.Background())
+		var wg sync.WaitGroup
+		pub := fixture.server.publicationForSite(context.Background(), 1)
+		if pub == nil {
+			b.Fatal("missing site publication")
+		}
+		publisher := pub.publisherSnapshot()
+		var fullRuns atomic.Uint64
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ctx.Err() == nil {
+				if _, err := publisher.Generate(ctx); err == nil {
+					fullRuns.Add(1)
+				}
+			}
+		}()
+
+		runMixed(b)
+
+		cancel()
+		wg.Wait()
+		b.ReportMetric(float64(fullRuns.Load()), "publishes")
+	})
+
+	b.Run("DuringDatabaseSnapshot", func(b *testing.B) {
+		ctx, cancel := context.WithCancel(context.Background())
+		snapDir := b.TempDir()
+		var wg sync.WaitGroup
+		var snapRuns atomic.Uint64
+		var snapSeq atomic.Uint64
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ctx.Err() == nil {
+				target := filepath.Join(snapDir, fmt.Sprintf("snapshot-%d.sqlite3", snapSeq.Add(1)))
+				err := db.Snapshot(ctx, fixture.database, target)
+				_ = os.Remove(target)
+				if err == nil {
+					snapRuns.Add(1)
+				}
+			}
+		}()
+
+		runMixed(b)
+
+		cancel()
+		wg.Wait()
+		b.ReportMetric(float64(snapRuns.Load()), "snapshots")
+	})
+}
+
+// BenchmarkOverloadIsolation verifies P1 load-shedding (503 Retry-After) and
+// fault isolation: saturating Argon2id password verification + slide captcha
+// synthesis must stay memory-bounded, shed excess load cleanly without 500s,
+// and keep normal public read tail latency responsive. It also benchmarks
+// accessLogWriter priority backpressure under extreme request rates.
+func BenchmarkOverloadIsolation(b *testing.B) {
+	fixture := newBenchFixture(b, true)
+
+	b.Run("PublicReadsDuringAuthAndCaptchaFlood", func(b *testing.B) {
+		ctx, cancel := context.WithCancel(context.Background())
+		var floodWG sync.WaitGroup
+		var floodOK, floodShed atomic.Uint64
+		var floodErrOnce sync.Once
+		var floodErrMsg string
+
+		recordFloodFault := func(msg string) {
+			floodErrOnce.Do(func() {
+				floodErrMsg = msg
+			})
+		}
+
+		// Exceed Argon2id workers + 128 wait queue so 503 load shedding actively engages.
+		const loginFloodWorkers = 160
+		const loginPayload = `{"username":"gocms","password":"admin-bench-pass"}`
+		for w := 0; w < loginFloodWorkers; w++ {
+			floodWG.Add(1)
+			go func() {
+				defer floodWG.Done()
+				for ctx.Err() == nil {
+					req := httptest.NewRequest(http.MethodPost, "/api/admin/login", strings.NewReader(loginPayload)).WithContext(ctx)
+					req.Header.Set("Content-Type", "application/json")
+					req.RemoteAddr = fixture.nextPublicRemoteAddr()
+					rec := httptest.NewRecorder()
+					fixture.handler.ServeHTTP(rec, req)
+					if ctx.Err() != nil {
+						return
+					}
+					switch rec.Code {
+					case http.StatusOK:
+						floodOK.Add(1)
+					case http.StatusServiceUnavailable:
+						if strings.TrimSpace(rec.Header().Get("Retry-After")) == "" {
+							recordFloodFault("503 on /api/admin/login missing Retry-After header")
+							return
+						}
+						floodShed.Add(1)
+					default:
+						recordFloodFault(fmt.Sprintf("unexpected login flood status=%d body=%s", rec.Code, rec.Body.String()))
+						return
+					}
+				}
+			}()
+		}
+
+		// Exceed slide captcha workers + 64 wait queue simultaneously.
+		const captchaFloodWorkers = 96
+		for w := 0; w < captchaFloodWorkers; w++ {
+			floodWG.Add(1)
+			go func() {
+				defer floodWG.Done()
+				for ctx.Err() == nil {
+					req := httptest.NewRequest(http.MethodGet, "/api/captcha/slide", nil).WithContext(ctx)
+					req.RemoteAddr = fixture.nextPublicRemoteAddr()
+					rec := httptest.NewRecorder()
+					fixture.handler.ServeHTTP(rec, req)
+					if ctx.Err() != nil {
+						return
+					}
+					switch rec.Code {
+					case http.StatusOK:
+						floodOK.Add(1)
+					case http.StatusServiceUnavailable:
+						if strings.TrimSpace(rec.Header().Get("Retry-After")) == "" {
+							recordFloodFault("503 on /api/captcha/slide missing Retry-After header")
+							return
+						}
+						floodShed.Add(1)
+					default:
+						recordFloodFault(fmt.Sprintf("unexpected captcha flood status=%d body=%s", rec.Code, rec.Body.String()))
+						return
+					}
+				}
+			}()
+		}
+
+		// Give flood goroutines a brief head start so queues are actively saturated.
+		time.Sleep(30 * time.Millisecond)
+
+		runParallelHTTPBench(b, fixture.handler, func(seq uint64) *http.Request {
+			if seq%2 == 0 {
+				r := httptest.NewRequest(http.MethodGet, "/", nil)
+				r.RemoteAddr = fixture.nextPublicRemoteAddr()
+				return r
+			}
+			page := (seq % 10) + 1
+			r := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/content?page=%d&page_size=20", page), nil)
+			r.RemoteAddr = fixture.nextPublicRemoteAddr()
+			return r
+		}, expectOK)
+
+		var mem runtime.MemStats
+		runtime.ReadMemStats(&mem)
+
+		cancel()
+		floodWG.Wait()
+
+		if floodErrMsg != "" {
+			b.Fatal(floodErrMsg)
+		}
+		totalFlood := floodOK.Load() + floodShed.Load()
+		if totalFlood > 0 {
+			b.ReportMetric(float64(floodShed.Load())*100.0/float64(totalFlood), "shed-%")
+		}
+		b.ReportMetric(float64(mem.HeapInuse)/(1024*1024), "heap-mib")
+	})
+
+	b.Run("AccessLogQueueBackpressure", func(b *testing.B) {
+		writer := fixture.server.accessLogWriter
+		if writer == nil {
+			b.Fatal("accessLogWriter not initialized")
+		}
+		beforeDrop5xx := writer.dropped[2].Load()
+
+		runParallelHTTPBench(b, fixture.handler, func(seq uint64) *http.Request {
+			// 90% normal 200 static page views, 10% 404 probes saturating accessLogWriter.enqueue.
+			if seq%10 == 0 {
+				r := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/missing-probe-%d.html", seq%200), nil)
+				r.RemoteAddr = fixture.nextPublicRemoteAddr()
+				return r
+			}
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			r.RemoteAddr = fixture.nextPublicRemoteAddr()
+			return r
+		}, func(code int) bool {
+			return code == http.StatusOK || code == http.StatusNotFound
+		})
+
+		afterDrop5xx := writer.dropped[2].Load()
+		if afterDrop5xx != beforeDrop5xx {
+			b.Fatalf("reserved 5xx access log slots dropped unexpectedly: %d -> %d", beforeDrop5xx, afterDrop5xx)
+		}
+		b.ReportMetric(float64(writer.written.Load()), "logged")
+		b.ReportMetric(float64(writer.dropped[0].Load()), "drop2xx")
 	})
 }

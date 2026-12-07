@@ -48,6 +48,7 @@ deploy:
 deploy-dry-run:
 	node scripts/deploy.mjs $(if $(TARGET),--target "$(TARGET)") $(if $(TAG),--tag "$(TAG)") $(if $(SOURCE),--source "$(SOURCE)") $(if $(FILE),--file "$(FILE)") --dry-run
 bench:
-	cd backend && go test -tags nodynamic -run=^$$ -bench='^Benchmark(APIRead|APICPUAndAuth|ConcurrentWrite|MixedWorkload)$$' -benchtime=$(or $(BENCHTIME),800ms) -benchmem ./internal/site
+	cd backend && go test -tags nodynamic -run=^$$ -bench='^Benchmark(APIRead|APICPUAndAuth|ConcurrentWrite|MixedWorkload|OverloadIsolation)$$' -benchtime=$(or $(BENCHTIME),800ms) -benchmem ./internal/site
+	cd backend && go test -tags nodynamic -run=^$$ -bench='^BenchmarkGenerate(FullSite|Incremental)$$' -benchtime=$(or $(BENCHTIME),800ms) -benchmem ./internal/generator
 bench-e2e:
-	node scripts/bench/run-bench.mjs $(if $(DURATION),--duration "$(DURATION)") $(if $(CONCURRENCY),--concurrency "$(CONCURRENCY)") $(if $(CONTENTS),--contents "$(CONTENTS)") $(if $(OUT),--out "$(OUT)")
+	node scripts/bench/run-bench.mjs $(if $(SCALE),--scale "$(SCALE)") $(if $(DURATION),--duration "$(DURATION)") $(if $(CONCURRENCY),--concurrency "$(CONCURRENCY)") $(if $(CONTENTS),--contents "$(CONTENTS)") $(if $(ACCESS_LOGS),--access-logs "$(ACCESS_LOGS)") $(if $(REDIRECTS),--redirects "$(REDIRECTS)") $(if $(SITES),--sites "$(SITES)") $(if $(OUT),--out "$(OUT)")
