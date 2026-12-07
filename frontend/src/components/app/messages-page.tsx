@@ -1,5 +1,5 @@
 import { useDialogState } from "@/lib/use-dialog-state"
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import {
   Check,
   Code2,
@@ -19,6 +19,7 @@ import {
   deleteFeedbackField,
   getFeedbackClasses,
   getFeedbackFields,
+  getFeedbackItem,
   getFeedbacks,
   saveFeedbackClass,
   saveFeedbackField,
@@ -73,10 +74,13 @@ export function MessagesPage() {
   const [filterClass, setFilterClass] = useState<string>("all")
   const [filterState, setFilterState] = useState<string>("all")
   const [keyword, setKeyword] = useState("")
+  const [appliedKeyword, setAppliedKeyword] = useState("")
   const [selectedIds, setSelectedIds] = useState<number[]>([])
 
   // Feedback Item Dialogs
   const [viewingItem, setViewingItem, viewingItemDialog] = useDialogState<FeedbackItem>()
+  const [viewingLoading, setViewingLoading] = useState(false)
+  const viewReqRef = useRef(0)
   const [updatingState, setUpdatingState] = useState(false)
   const [deletingItem, setDeletingItem, deletingItemDialog] = useDialogState<FeedbackItem>()
   const [batchDeleting, setBatchDeleting] = useState(false)
@@ -92,17 +96,32 @@ export function MessagesPage() {
 
   // Fields State
   const [fields, setFields] = useState<FeedbackField[]>([])
+  const fieldsLoadedRef = useRef(false)
   const [editingField, setEditingField] = useState<Partial<FeedbackField> | null>(null)
   const [fieldDialogOpen, setFieldDialogOpen] = useState(false)
   const [fieldSaving, setFieldSaving] = useState(false)
   const [fieldDeleting, setFieldDeleting, fieldDeletingDialog] = useDialogState<FeedbackField>()
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setAppliedKeyword((prev) => {
+        const next = keyword.trim()
+        if (prev !== next) {
+          setPage(1)
+          setSelectedIds([])
+        }
+        return next
+      })
+    }, 300)
+    return () => window.clearTimeout(timer)
+  }, [keyword])
 
   // Load Feedbacks
   const loadFeedbacks = useCallback(() => {
     setLoading(true)
     const classId = filterClass !== "all" ? Number(filterClass) : undefined
     const state = filterState !== "all" ? filterState : undefined
-    getFeedbacks(page, pageSize, classId, state, keyword)
+    getFeedbacks(page, pageSize, classId, state, appliedKeyword)
       .then((res) => {
         setItems(res.items)
         setTotal(res.total)
@@ -110,16 +129,26 @@ export function MessagesPage() {
       })
       .catch((err) => setError(err instanceof Error ? err.message : "加载反馈失败"))
       .finally(() => setLoading(false))
-  }, [page, filterClass, filterState, keyword])
+  }, [page, filterClass, filterState, appliedKeyword])
 
-  // Load Classes & Fields
-  const loadClassesAndFields = useCallback(async () => {
+  const loadClasses = useCallback(async () => {
     try {
-      const [cList, fList] = await Promise.all([getFeedbackClasses(), getFeedbackFields()])
+      const cList = await getFeedbackClasses()
       setClasses(cList)
-      setFields(fList)
     } catch (err) {
-      setError(err instanceof Error ? err.message : "加载分类与字段配置失败")
+      setError(err instanceof Error ? err.message : "加载反馈分类失败")
+    }
+  }, [])
+
+  const loadFields = useCallback(async () => {
+    try {
+      const fList = await getFeedbackFields()
+      setFields(fList)
+      fieldsLoadedRef.current = true
+      return fList
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "加载字段配置失败")
+      return [] as FeedbackField[]
     }
   }, [])
 
@@ -128,8 +157,34 @@ export function MessagesPage() {
   }, [loadFeedbacks])
 
   useEffect(() => {
-    void loadClassesAndFields()
-  }, [loadClassesAndFields])
+    void loadClasses()
+  }, [loadClasses])
+
+  useEffect(() => {
+    if ((activeTab === "fields" || activeTab === "classes" || classDialogOpen) && !fieldsLoadedRef.current) {
+      void loadFields()
+    }
+  }, [activeTab, classDialogOpen, loadFields])
+
+  function openViewingItem(item: FeedbackItem) {
+    const reqId = ++viewReqRef.current
+    setViewingItem(item)
+    setViewingLoading(true)
+    void getFeedbackItem(item.id)
+      .then((full) => {
+        if (viewReqRef.current !== reqId) return
+        setViewingItem(full)
+      })
+      .catch((err) => {
+        if (viewReqRef.current !== reqId) return
+        setError(err instanceof Error ? err.message : "加载反馈详情失败")
+      })
+      .finally(() => {
+        if (viewReqRef.current === reqId) {
+          setViewingLoading(false)
+        }
+      })
+  }
 
   // Feedback Actions
   async function markHandled(item: FeedbackItem) {
@@ -173,11 +228,12 @@ export function MessagesPage() {
   }
 
   // Class Actions
-  function openCreateClass() {
+  async function openCreateClass() {
+    const currentFields = fieldsLoadedRef.current ? fields : await loadFields()
     setEditingClass({
       name: "",
       description: "",
-      fields_config: fields.map((f) => ({ field: f.field_name, label: f.field_label })),
+      fields_config: currentFields.map((f) => ({ field: f.field_name, label: f.field_label })),
       must_fields: ["title", "name", "phone"],
       sort_order: 10,
     })
@@ -199,7 +255,7 @@ export function MessagesPage() {
     try {
       await saveFeedbackClass(editingClass)
       setClassDialogOpen(false)
-      await loadClassesAndFields()
+      await loadClasses()
     } catch (err) {
       setError(err instanceof Error ? err.message : "保存分类失败")
     } finally {
@@ -212,7 +268,7 @@ export function MessagesPage() {
     try {
       await deleteFeedbackClass(classDeleting.id)
       setClassDeleting(null)
-      await loadClassesAndFields()
+      await loadClasses()
     } catch (err) {
       setError(err instanceof Error ? err.message : "删除分类失败")
     }
@@ -242,7 +298,7 @@ export function MessagesPage() {
     try {
       await saveFeedbackField(editingField)
       setFieldDialogOpen(false)
-      await loadClassesAndFields()
+      await loadFields()
     } catch (err) {
       setError(err instanceof Error ? err.message : "保存字段失败")
     } finally {
@@ -255,7 +311,7 @@ export function MessagesPage() {
     try {
       await deleteFeedbackField(fieldDeleting.id)
       setFieldDeleting(null)
-      await loadClassesAndFields()
+      await loadFields()
     } catch (err) {
       setError(err instanceof Error ? err.message : "删除字段失败")
     }
@@ -293,7 +349,14 @@ export function MessagesPage() {
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
           {activeTab === "feedbacks" ? (
             <div className="flex flex-wrap items-center gap-2">
-              <Select value={filterClass} onValueChange={(val) => setFilterClass(val ?? "all")}>
+              <Select
+                value={filterClass}
+                onValueChange={(val) => {
+                  setFilterClass(val ?? "all")
+                  setPage(1)
+                  setSelectedIds([])
+                }}
+              >
                 <SelectTrigger size="sm" className="w-[140px]">
                   <SelectValue placeholder="全部分类">
                     {(val) => {
@@ -313,7 +376,14 @@ export function MessagesPage() {
                 </SelectContent>
               </Select>
 
-              <Select value={filterState} onValueChange={(val) => setFilterState(val ?? "all")}>
+              <Select
+                value={filterState}
+                onValueChange={(val) => {
+                  setFilterState(val ?? "all")
+                  setPage(1)
+                  setSelectedIds([])
+                }}
+              >
                 <SelectTrigger size="sm" className="w-[120px]">
                   <SelectValue placeholder="处理状态">
                     {(val) => {
@@ -440,7 +510,7 @@ export function MessagesPage() {
                           <button
                             type="button"
                             className="block max-w-full truncate text-left font-medium hover:text-primary hover:underline focus-visible:outline-none focus-visible:underline"
-                            onClick={() => setViewingItem(item)}
+                            onClick={() => openViewingItem(item)}
                           >
                             {item.title}
                           </button>
@@ -635,7 +705,16 @@ export function MessagesPage() {
       </Tabs>
 
       {/* Dialog: View Feedback Item Detail */}
-      <Dialog {...viewingItemDialog} onOpenChange={(open) => { if (!open) setViewingItem(null) }}>
+      <Dialog
+        {...viewingItemDialog}
+        onOpenChange={(open) => {
+          if (!open) {
+            viewReqRef.current += 1
+            setViewingLoading(false)
+            setViewingItem(null)
+          }
+        }}
+      >
         {viewingItem ? (
           <DialogContent className="max-w-3xl">
             <DialogHeader>
@@ -644,6 +723,12 @@ export function MessagesPage() {
                 {viewingItem.name || "未填写联系人"} · <TimeText value={viewingItem.created_at} placeholder="暂无日期" /> · IP: {viewingItem.ip || "未知"}
               </DialogDescription>
             </DialogHeader>
+            {viewingLoading ? (
+              <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
+                <LoaderCircle className="size-4 animate-spin" />
+                正在加载完整内容…
+              </div>
+            ) : (
             <div className="space-y-4 text-sm">
               <div className="grid gap-3 rounded-lg border bg-muted/30 p-3 sm:grid-cols-2">
                 <div>
@@ -698,6 +783,7 @@ export function MessagesPage() {
                 {viewingItem.content || "无反馈内容"}
               </div>
             </div>
+            )}
             <DialogFooter>
               <Button
                 variant={viewingItem.state ? "outline" : "default"}

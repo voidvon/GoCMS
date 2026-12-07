@@ -18,6 +18,7 @@ type LanguageContextType = {
   fallbackLang: string
   currentLanguage: Language | undefined
   loading: boolean
+  ready: boolean
   refreshLanguages: () => Promise<void>
 }
 
@@ -31,6 +32,7 @@ const LanguageContext = createContext<LanguageContextType>({
   fallbackLang: "zh-CN",
   currentLanguage: undefined,
   loading: false,
+  ready: true,
   refreshLanguages: async () => {},
 })
 
@@ -63,6 +65,7 @@ function SiteLanguageProvider({ children, siteId }: { children: ReactNode; siteI
     return localStorage.getItem(storageKey) || ""
   })
   const [loading, setLoading] = useState(false)
+  const [ready, setReady] = useState<boolean>(() => Boolean(localStorage.getItem(storageKey)))
 
   const refreshLanguages = useCallback(async () => {
     setLoading(true)
@@ -80,6 +83,7 @@ function SiteLanguageProvider({ children, siteId }: { children: ReactNode; siteI
       console.error("Failed to load languages:", e)
     } finally {
       setLoading(false)
+      setReady(true)
     }
   }, [siteId])
 
@@ -114,6 +118,7 @@ function SiteLanguageProvider({ children, siteId }: { children: ReactNode; siteI
         fallbackLang,
         currentLanguage,
         loading,
+        ready,
         refreshLanguages,
       }}
     >

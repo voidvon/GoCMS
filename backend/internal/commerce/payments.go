@@ -36,6 +36,8 @@ type Refund struct {
 
 const orderSelect = `SELECT o.id,o.buyer_id,o.amount,o.currency,o.status,o.fulfillment_status,o.paid_attempt,o.email,o.customer_name,o.address_json,o.created_at,o.revision,o.source,o.payment_account_id,i.offer_id,i.name,i.kind,i.unit_price,i.quantity,i.image_url,i.content_id,i.sku,i.specifications_json FROM gocms_commerce_order o JOIN gocms_commerce_order_item i ON i.order_id=o.id AND i.line_number=1`
 
+const orderListSelect = `SELECT o.id,o.buyer_id,o.amount,o.currency,o.status,o.fulfillment_status,o.paid_attempt,o.email,o.customer_name,o.address_json,o.created_at,o.revision,o.source,o.payment_account_id,i.offer_id,i.name,i.kind,i.unit_price,i.quantity,i.image_url,i.content_id,i.sku FROM gocms_commerce_order o JOIN gocms_commerce_order_item i ON i.order_id=o.id AND i.line_number=1`
+
 func scanOrder(row scanner) (Order, error) {
 	var o Order
 	var address, specifications string
@@ -52,6 +54,29 @@ func scanOrder(row scanner) (Order, error) {
 	err = json.Unmarshal([]byte(address), &o.Address)
 	o.Item.Currency = o.Currency
 	return o, err
+}
+
+func scanOrderSummary(row scanner) (Order, error) {
+	var o Order
+	var address string
+	err := row.Scan(&o.ID, &o.BuyerID, &o.Amount, &o.Currency, &o.Status, &o.FulfillmentStatus, &o.PaidAttempt, &o.Email, &o.CustomerName, &address, &o.CreatedAt, &o.Revision, &o.Source, &o.PaymentAccountID, &o.Item.ID, &o.Item.Name, &o.Item.Kind, &o.Item.Amount, &o.Quantity, &o.Item.ImageURL, &o.Item.ContentID, &o.Item.SKU)
+	if errors.Is(err, sql.ErrNoRows) {
+		return o, ErrNotFound
+	}
+	if err != nil {
+		return o, err
+	}
+	if err := json.Unmarshal([]byte(address), &o.Address); err != nil {
+		return o, err
+	}
+	o.Item.Currency = o.Currency
+	o.Items = []OrderLine{{
+		Offer:      o.Item,
+		Quantity:   o.Quantity,
+		LineNumber: 1,
+	}}
+	o.ItemCount = 1
+	return o, nil
 }
 
 func (s Service) Orders(ctx context.Context, site, buyer int64, page int) ([]Order, error) {
@@ -86,14 +111,14 @@ func (s Service) orders(ctx context.Context, site, buyer int64, page int, status
 		return nil, ErrInvalid
 	}
 	args = append(args, (page-1)*50)
-	rows, err := s.DB.QueryContext(ctx, orderSelect+` WHERE o.site_id=?`+filter+` ORDER BY o.created_at DESC,o.id DESC LIMIT 50 OFFSET ?`, args...)
+	rows, err := s.reader().QueryContext(ctx, orderListSelect+` WHERE o.site_id=?`+filter+` ORDER BY o.created_at DESC,o.id DESC LIMIT 50 OFFSET ?`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	items := []Order{}
 	for rows.Next() {
-		o, err := scanOrder(rows)
+		o, err := scanOrderSummary(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -105,7 +130,7 @@ func (s Service) orders(ctx context.Context, site, buyer int64, page int, status
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	if err := s.populateOrderLines(ctx, items); err != nil {
+	if err := s.populateOrderListSummaries(ctx, items); err != nil {
 		return nil, err
 	}
 	return items, nil
@@ -596,6 +621,41 @@ func (s Service) Events(ctx context.Context, site int64, page int) ([]map[string
 		items = append(items, map[string]any{"id": strconv.FormatInt(id, 10), "reference": ref, "kind": kind, "status": status, "created_at": created})
 	}
 	return items, rows.Err()
+}
+
+func (s Service) populateOrderListSummaries(ctx context.Context, orders []Order) error {
+	if len(orders) == 0 {
+		return nil
+	}
+	placeholders := make([]string, len(orders))
+	args := make([]any, len(orders))
+	indexes := make(map[string]int, len(orders))
+	for i := range orders {
+		placeholders[i] = "?"
+		args[i] = orders[i].ID
+		indexes[orders[i].ID] = i
+	}
+	rows, err := s.reader().QueryContext(ctx, `
+		SELECT order_id, COUNT(*), COALESCE(SUM(quantity), 0)
+		FROM gocms_commerce_order_item
+		WHERE order_id IN (`+strings.Join(placeholders, ",")+`)
+		GROUP BY order_id`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var lineCount, totalQty int64
+		if err := rows.Scan(&id, &lineCount, &totalQty); err != nil {
+			return err
+		}
+		if idx, ok := indexes[id]; ok {
+			orders[idx].ItemCount = lineCount
+			orders[idx].Quantity = totalQty
+		}
+	}
+	return rows.Err()
 }
 
 func (s Service) populateOrderLines(ctx context.Context, orders []Order) error {

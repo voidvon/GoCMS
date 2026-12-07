@@ -23,6 +23,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import {
   Dialog,
   DialogContent,
@@ -53,6 +54,10 @@ export function SiteUsersPage() {
   const [groups, setGroups] = useState<MemberGroup[]>([])
   const [selectedGroup, setSelectedGroup] = useState<number | null>(null)
   const [members, setMembers] = useState<MemberGroupMember[]>([])
+  const [membersPage, setMembersPage] = useState(1)
+  const [membersTotal, setMembersTotal] = useState(0)
+  const [membersLoading, setMembersLoading] = useState(false)
+  const membersPageSize = 30
   const [groupsDialogOpen, setGroupsDialogOpen] = useState(false)
   const [viewingGroupMembers, setViewingGroupMembers] = useState<MemberGroup | null>(null)
   const [groupForm, setGroupForm, groupFormDialog] = useDialogState<Partial<MemberGroup>>()
@@ -74,6 +79,8 @@ export function SiteUsersPage() {
     setQuery("")
     setSelectedGroup(null)
     setMembers([])
+    setMembersPage(1)
+    setMembersTotal(0)
     setViewingGroupMembers(null)
     setGroupForm(null)
     setAssignUser(null)
@@ -114,27 +121,42 @@ export function SiteUsersPage() {
     getMemberGroups(activeSiteId)
       .then((data) => {
         setGroups(data.items)
-        setSelectedGroup((id) => (data.items.some((g) => g.id === id) ? id : data.items[0]?.id ?? null))
+        setSelectedGroup((id) => (id !== null && data.items.some((g) => g.id === id) ? id : null))
       })
       .catch((e: Error) => setError(e.message))
   }, [version, activeSiteId])
 
+  const viewingGroupID = groupsDialogOpen ? viewingGroupMembers?.id ?? null : null
   useEffect(() => {
     let active = true
-    setMembers([])
-    if (selectedGroup !== null) {
-      getMemberGroupMembers(selectedGroup, activeSiteId)
-        .then((data) => {
-          if (active) setMembers(data.items)
-        })
-        .catch((e: Error) => {
-          if (active) setError(e.message)
-        })
+    if (viewingGroupID === null) {
+      setMembers([])
+      setMembersTotal(0)
+      setMembersLoading(false)
+      return
     }
+    setMembersLoading(true)
+    getMemberGroupMembers(viewingGroupID, activeSiteId, membersPage, membersPageSize)
+      .then((data) => {
+        if (!active) return
+        const lastPage = Math.max(1, Math.ceil(data.total / membersPageSize))
+        if (membersPage > lastPage) {
+          setMembersPage(lastPage)
+          return
+        }
+        setMembers(data.items)
+        setMembersTotal(data.total)
+      })
+      .catch((e: Error) => {
+        if (active) setError(e.message)
+      })
+      .finally(() => {
+        if (active) setMembersLoading(false)
+      })
     return () => {
       active = false
     }
-  }, [selectedGroup, version, activeSiteId])
+  }, [viewingGroupID, membersPage, version, activeSiteId])
 
   async function run(action: () => Promise<unknown>) {
     setBusy(true)
@@ -407,7 +429,7 @@ export function SiteUsersPage() {
 
               {error && <InlineAlert>{error}</InlineAlert>}
 
-              <div className="overflow-x-auto rounded-md border">
+              <ScrollArea orientation="horizontal" className="rounded-md border">
                 <table className="w-full text-left text-sm">
                   <thead className="bg-muted/40">
                     <tr>
@@ -419,7 +441,13 @@ export function SiteUsersPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {members.length === 0 ? (
+                    {membersLoading && members.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="p-8 text-center text-sm text-muted-foreground">
+                          正在加载成员列表…
+                        </td>
+                      </tr>
+                    ) : members.length === 0 ? (
                       <tr>
                         <td colSpan={5} className="p-8 text-center text-sm text-muted-foreground">
                           该会员组暂无成员，可在前台用户列表中点击“设置VIP”添加成员
@@ -481,7 +509,31 @@ export function SiteUsersPage() {
                     )}
                   </tbody>
                 </table>
-              </div>
+              </ScrollArea>
+
+              {membersTotal > membersPageSize && (
+                <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span>共 {membersTotal} 名成员 · 第 {membersPage} / {Math.max(1, Math.ceil(membersTotal / membersPageSize))} 页</span>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={membersLoading || membersPage <= 1}
+                      onClick={() => setMembersPage((p) => Math.max(1, p - 1))}
+                    >
+                      上一页
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={membersLoading || membersPage >= Math.max(1, Math.ceil(membersTotal / membersPageSize))}
+                      onClick={() => setMembersPage((p) => p + 1)}
+                    >
+                      下一页
+                    </Button>
+                  </div>
+                </div>
+              )}
 
               <DialogFooter>
                 <Button variant="outline" onClick={() => setViewingGroupMembers(null)}>
@@ -521,7 +573,7 @@ export function SiteUsersPage() {
 
               {error && !groupForm && !confirmation && <InlineAlert>{error}</InlineAlert>}
 
-              <div className="overflow-x-auto rounded-md border">
+              <ScrollArea orientation="horizontal" className="rounded-md border">
                 <table className="w-full text-left text-sm">
                   <thead className="bg-muted/40">
                     <tr>
@@ -578,6 +630,7 @@ export function SiteUsersPage() {
                               disabled={busy}
                               onClick={() => {
                                 setSelectedGroup(item.id)
+                                setMembersPage(1)
                                 setViewingGroupMembers(item)
                               }}
                             >
@@ -618,7 +671,7 @@ export function SiteUsersPage() {
                     )}
                   </tbody>
                 </table>
-              </div>
+              </ScrollArea>
 
               <DialogFooter>
                 <Button

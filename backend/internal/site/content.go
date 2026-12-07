@@ -561,6 +561,12 @@ const publicContentColumns = `"id", COALESCE("route_key", ''), COALESCE("categor
 	COALESCE("sort_order", 0), COALESCE("featured", 0), COALESCE("visible", 0),
 	COALESCE("model_id", 1), COALESCE("extra_data", '{}')`
 
+const publicContentListColumns = `"id", COALESCE("route_key", ''), COALESCE("category_id", 0), COALESCE("title", ''),
+	COALESCE("code", ''), COALESCE("summary", ''), COALESCE("cover_image", ''),
+	COALESCE("published_at", ''), COALESCE("source", ''),
+	COALESCE("sort_order", 0), COALESCE("featured", 0), COALESCE("visible", 0),
+	COALESCE("model_id", 1)`
+
 func (s *Server) queryContent(ctx context.Context, siteID int64, query string, categoryID int64, includeChildren bool, lang string, page, pageSize int, visibleOnly bool) (ContentPage, error) {
 	defaultLang, fallbackLang := s.getDefaultAndFallbackLang(ctx, siteID)
 	if lang == "" {
@@ -575,6 +581,17 @@ func (s *Server) queryContent(ctx context.Context, siteID int64, query string, c
 		if err != nil {
 			return ContentPage{}, err
 		}
+		if len(items) > 0 {
+			ids := make([]int64, len(items))
+			for i := range items {
+				ids[i] = items[i].ID
+			}
+			allTrans, _ := s.loadPublicContentSummaryTranslationsForIDs(ctx, ids)
+			for i := range items {
+				applyPublicContentSummaryTranslation(&items[i], allTrans[items[i].ID], lang, defaultLang, fallbackLang)
+			}
+		}
+		return ContentPage{Query: query, Page: page, PageSize: pageSize, Total: total, Items: items}, nil
 	} else {
 		rows, count, err := s.queryContentRows(ctx, siteID, query, categoryID, includeChildren, lang, page, pageSize, contentVisibilityAll, true, publicContentColumns)
 		if err != nil {
@@ -747,7 +764,7 @@ func (s *Server) queryPublicContentMaterialized(ctx context.Context, siteID int6
 		placeholders[i] = "?"
 		idArgs[i] = id
 	}
-	matRows, err := s.readDB().QueryContext(ctx, `SELECT `+publicContentColumns+` FROM "gocms_content" WHERE "id" IN (`+strings.Join(placeholders, ",")+`)`, idArgs...)
+	matRows, err := s.readDB().QueryContext(ctx, `SELECT `+publicContentListColumns+` FROM "gocms_content" WHERE "id" IN (`+strings.Join(placeholders, ",")+`)`, idArgs...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -755,7 +772,7 @@ func (s *Server) queryPublicContentMaterialized(ctx context.Context, siteID int6
 
 	byID := make(map[int64]Content, len(ids))
 	for matRows.Next() {
-		item, err := scanContent(matRows)
+		item, err := scanPublicContentSummary(matRows)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -913,6 +930,51 @@ func (s *Server) applyContentTranslationWithFields(item *Content, translations m
 
 type contentScanner interface {
 	Scan(...any) error
+}
+
+func applyPublicContentSummaryTranslation(item *Content, translations map[string]publicContentSummaryTranslation, lang, defaultLang, fallbackLang string) {
+	if len(translations) == 0 {
+		translations = map[string]publicContentSummaryTranslation{
+			defaultLang: {
+				title:         item.Title,
+				summary:       item.Summary,
+				publishStatus: "published",
+			},
+		}
+	}
+	trans := translations[lang]
+	fallbackTrans := translations[fallbackLang]
+
+	item.Title = translation.Text(trans.title, fallbackTrans.title)
+	item.Summary = translation.Text(trans.summary, fallbackTrans.summary)
+	item.Content = ""
+	item.SEOTitle = ""
+	item.Description = ""
+	item.ExtraData = nil
+	item.Translations = nil
+	item.IsFallback = lang != fallbackLang && strings.TrimSpace(trans.title) == "" && strings.TrimSpace(fallbackTrans.title) != ""
+	item.FallbackLang = ""
+	if item.IsFallback {
+		item.FallbackLang = fallbackLang
+	}
+	if trans.publishStatus != "" {
+		item.PublishStatus = trans.publishStatus
+	} else if fallbackTrans.publishStatus != "" {
+		item.PublishStatus = fallbackTrans.publishStatus
+	} else {
+		item.PublishStatus = "published"
+	}
+	item.Lang = lang
+}
+
+func scanPublicContentSummary(scanner contentScanner) (Content, error) {
+	var item Content
+	err := scanner.Scan(
+		&item.ID, &item.RouteKey, &item.Category, &item.Title, &item.Code, &item.Summary,
+		&item.CoverImage, &item.PublishedAt, &item.Source,
+		&item.OrderID, &item.Featured, &item.Visible, &item.ModelID,
+	)
+	return item, err
 }
 
 func scanContent(scanner contentScanner) (Content, error) {

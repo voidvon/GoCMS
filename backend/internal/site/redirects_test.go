@@ -260,3 +260,68 @@ func TestRedirectPermissionsAndAPIKey(t *testing.T) {
 		t.Fatalf("redirect mutation missing from audit: %d %s", res.Code, res.Body.String())
 	}
 }
+
+func TestAdminRedirectsPaginationSearchAndExport(t *testing.T) {
+	s, _, token, _ := newSiteAdminTestServer(t)
+
+	for i := 1; i <= 25; i++ {
+		note := fmt.Sprintf("rule-%02d", i)
+		if i == 7 {
+			note = "special-valve-redirect"
+		}
+		body := fmt.Sprintf(`{"source_path":"/legacy-%02d","target_url":"/target-%02d","note":%q}`, i, i, note)
+		if res := siteAdminRequest(s, token, "POST", "/api/admin/redirects", "1", body); res.Code != 200 {
+			t.Fatalf("seed redirect %d: %d %s", i, res.Code, res.Body.String())
+		}
+	}
+
+	type pageResp struct {
+		Items    []redirectRule `json:"items"`
+		Total    int            `json:"total"`
+		Page     int            `json:"page"`
+		PageSize int            `json:"page_size"`
+	}
+
+	// Default first page returns 20 items out of 25.
+	res1 := siteAdminRequest(s, token, "GET", "/api/admin/redirects", "1", "")
+	if res1.Code != 200 {
+		t.Fatalf("page 1: %d %s", res1.Code, res1.Body.String())
+	}
+	var p1 pageResp
+	if err := json.Unmarshal(res1.Body.Bytes(), &p1); err != nil {
+		t.Fatal(err)
+	}
+	if p1.Total != 25 || p1.Page != 1 || p1.PageSize != 20 || len(p1.Items) != 20 {
+		t.Fatalf("unexpected page 1: total=%d page=%d page_size=%d len=%d", p1.Total, p1.Page, p1.PageSize, len(p1.Items))
+	}
+
+	// Second page returns remaining 5 items.
+	res2 := siteAdminRequest(s, token, "GET", "/api/admin/redirects?page=2&page_size=20", "1", "")
+	var p2 pageResp
+	if err := json.Unmarshal(res2.Body.Bytes(), &p2); err != nil {
+		t.Fatal(err)
+	}
+	if p2.Total != 25 || p2.Page != 2 || len(p2.Items) != 5 {
+		t.Fatalf("unexpected page 2: total=%d page=%d len=%d", p2.Total, p2.Page, len(p2.Items))
+	}
+
+	// Server-side search filters by source/target/note.
+	resSearch := siteAdminRequest(s, token, "GET", "/api/admin/redirects?q=special-valve", "1", "")
+	var ps pageResp
+	if err := json.Unmarshal(resSearch.Body.Bytes(), &ps); err != nil {
+		t.Fatal(err)
+	}
+	if ps.Total != 1 || len(ps.Items) != 1 || ps.Items[0].SourcePath != "/legacy-07" {
+		t.Fatalf("unexpected search result: %+v", ps)
+	}
+
+	// Export mode returns all 25 rules without page truncation.
+	resExport := siteAdminRequest(s, token, "GET", "/api/admin/redirects?export=1", "1", "")
+	var pe pageResp
+	if err := json.Unmarshal(resExport.Body.Bytes(), &pe); err != nil {
+		t.Fatal(err)
+	}
+	if pe.Total != 25 || len(pe.Items) != 25 {
+		t.Fatalf("unexpected export result: total=%d len=%d", pe.Total, len(pe.Items))
+	}
+}

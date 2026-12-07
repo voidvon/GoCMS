@@ -327,7 +327,7 @@ export function CategoriesPage({ user }: { user: AdminUser }) {
   const [deleting, setDeleting, deletingDialog] = useDialogState<CategoryItem>()
   const [deleteSaving, setDeleteSaving] = useState(false)
 
-  const { languages, defaultLang, fallbackLang, activeLang } = useLanguage()
+  const { languages, defaultLang, fallbackLang, activeLang, ready: langReady } = useLanguage()
 
   const enabledLanguages: Language[] = useMemo(() => {
     const list = languages.filter((l) => l.is_enabled === 1)
@@ -389,29 +389,45 @@ export function CategoriesPage({ user }: { user: AdminUser }) {
 
   useEffect(() => {
     let active = true
-    setLoading(true)
-    Promise.all([getCategories(activeLang), getCategoryEditorOptions()])
-      .then(([nextCategories, { models, template_files, template_groups }]) => {
+    setTemplatesLoading(true)
+    getCategoryEditorOptions()
+      .then(({ models, template_files, template_groups }) => {
         if (!active) return
-        setCategories(nextCategories)
         setModels(models)
         setTemplateFiles(template_files)
         setTemplateGroups(template_groups)
+      })
+      .catch((loadError) => {
+        if (active) setError(loadError instanceof Error ? loadError.message : "模板选项加载失败")
+      })
+      .finally(() => {
+        if (active) setTemplatesLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [activeSiteId])
+
+  useEffect(() => {
+    if (!langReady) return
+    let active = true
+    setLoading(true)
+    getCategories(activeLang)
+      .then((nextCategories) => {
+        if (!active) return
+        setCategories(nextCategories)
         setError("")
       })
       .catch((loadError) => {
         if (active) setError(loadError instanceof Error ? loadError.message : "分类加载失败")
       })
       .finally(() => {
-        if (active) {
-          setLoading(false)
-          setTemplatesLoading(false)
-        }
+        if (active) setLoading(false)
       })
     return () => {
       active = false
     }
-  }, [activeLang, activeSiteId])
+  }, [activeLang, activeSiteId, langReady])
 
   function update<K extends keyof CategoryInput>(key: K, value: CategoryInput[K]) {
     setForm((current) => ({ ...current, [key]: value }))

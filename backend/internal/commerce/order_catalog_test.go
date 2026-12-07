@@ -138,3 +138,52 @@ func TestManualOrderSelectedVariantSnapshotAndValidation(t *testing.T) {
 		t.Fatal("cross-site variant accepted", err)
 	}
 }
+
+func TestOrdersListUsesCompactSummaryWhileDetailLoadsAllLines(t *testing.T) {
+	s, _, account, offer := fixture(t)
+	ctx := context.Background()
+	if _, err := s.DB.Exec(`UPDATE gocms_commerce_offer SET sku='LINE-1',specifications_json='[{"name":"Size","value":"DN50"}]' WHERE id=?`, offer.ID); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.DB.Exec(`INSERT INTO gocms_commerce_offer(site_id,content_id,name,kind,amount,currency,image_url,enabled,sku,specifications_json) VALUES(1,?,'Second Variant','physical',2500,'USD','https://shop.example/second.png',1,'LINE-2','[{"name":"Size","value":"DN80"}]')`, *offer.ContentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offer2ID, err := res.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	in := manualInput(account)
+	in.Items = []ManualOrderItem{
+		{VariantID: offer.ID, Currency: "USD", Price: "10.00", Quantity: 2},
+		{VariantID: offer2ID, Currency: "USD", Price: "25.00", Quantity: 3},
+	}
+	created, err := s.CreateManualOrder(ctx, 1, "admin", "multi-line-summary-test", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	listed, err := s.FilterOrders(ctx, 1, 1, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 1 {
+		t.Fatalf("listed len = %d, want 1", len(listed))
+	}
+	summary := listed[0]
+	if summary.ID != created.ID || summary.ItemCount != 2 || summary.Quantity != 5 {
+		t.Fatalf("unexpected list summary counts: id=%s item_count=%d qty=%d", summary.ID, summary.ItemCount, summary.Quantity)
+	}
+	if len(summary.Items) != 1 || summary.Items[0].Name != offer.Name || len(summary.Items[0].Specifications) != 0 {
+		t.Fatalf("list should return compact lead item only: %+v", summary.Items)
+	}
+
+	detail, err := s.Order(ctx, 1, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Items) != 2 || len(detail.Items[0].Specifications) != 1 || len(detail.Items[1].Specifications) != 1 {
+		t.Fatalf("detail should include all lines and specifications: %+v", detail.Items)
+	}
+}

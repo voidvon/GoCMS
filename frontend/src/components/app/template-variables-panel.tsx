@@ -1,5 +1,5 @@
 import { useDialogState } from "@/lib/use-dialog-state"
-import { useEffect, useState, type FormEvent } from "react"
+import { useEffect, useRef, useState, type FormEvent } from "react"
 import { Check, Copy, FolderPlus, LoaderCircle, Pencil, Plus, Save, Search, Tag, Trash2 } from "lucide-react"
 
 import {
@@ -7,6 +7,7 @@ import {
   createTemplateLabelCategory,
   deleteTemplateLabel,
   deleteTemplateLabelCategory,
+  getTemplateLabel,
   getTemplateLabels,
   updateTemplateLabel,
   updateTemplateLabelCategory,
@@ -76,6 +77,8 @@ export function TemplateVariablesPanel() {
   const [appliedQuery, setAppliedQuery] = useState("")
   const [categoryID, setCategoryID] = useState(0)
   const [selectedID, setSelectedID] = useState<number | null>(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const detailReqRef = useRef(0)
   const [form, setForm] = useState<TemplateLabelInput>(emptyVariable)
   const [mode, setMode] = useState<"new" | "edit">("new")
   const [loading, setLoading] = useState(true)
@@ -100,11 +103,11 @@ export function TemplateVariablesPanel() {
 
   useEffect(() => {
     let active = true
-    getTemplateLabels(page, appliedQuery, categoryID)
+    getTemplateLabels(page, appliedQuery, categoryID, { includeTags: false })
       .then((response) => {
         if (!active) return
         setItems(response.items)
-        setCategories(sortCategories(response.categories))
+        if (response.categories) setCategories(sortCategories(response.categories))
         setTotal(response.total)
         setError("")
       })
@@ -124,13 +127,30 @@ export function TemplateVariablesPanel() {
   }
 
   function selectItem(item: TemplateLabel) {
+    const reqID = ++detailReqRef.current
     setMode("edit")
     setSelectedID(item.id)
     setForm(variableInput(item))
     setNotice("")
+    setDetailLoading(true)
+    getTemplateLabel(item.id)
+      .then((detail) => {
+        if (detailReqRef.current !== reqID) return
+        setForm(variableInput(detail))
+        setError("")
+      })
+      .catch((loadError) => {
+        if (detailReqRef.current !== reqID) return
+        setError(loadError instanceof Error ? loadError.message : "读取公共模板变量详情失败")
+      })
+      .finally(() => {
+        if (detailReqRef.current === reqID) setDetailLoading(false)
+      })
   }
 
   function openNew() {
+    detailReqRef.current += 1
+    setDetailLoading(false)
     setMode("new")
     setSelectedID(null)
     setForm(emptyVariable)
@@ -426,11 +446,11 @@ export function TemplateVariablesPanel() {
               </Button>
             )}
             <Button variant="outline" onClick={openNew} disabled={saving}>重置</Button>
-            <Button onClick={() => void save()} disabled={saving || !form.key.trim() || !form.name.trim() || !form.content.trim()}>
+            <Button onClick={() => void save()} disabled={saving || detailLoading || !form.key.trim() || !form.name.trim() || !form.content.trim()}>
               {saving ? <LoaderCircle className="animate-spin" /> : <Save />}
               仅保存
             </Button>
-            <Button onClick={() => void save(true)} disabled={saving || !form.key.trim() || !form.name.trim() || !form.content.trim()}>保存并发布</Button>
+            <Button onClick={() => void save(true)} disabled={saving || detailLoading || !form.key.trim() || !form.name.trim() || !form.content.trim()}>保存并发布</Button>
           </div>
         </section>
       </div>

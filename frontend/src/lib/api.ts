@@ -77,7 +77,7 @@ export type CommerceOrderLine = CommerceOffer & { quantity: number; line_number:
 export type CommerceOrder = {
  source: "checkout" | "admin"; payment_account_id: number
  revision: number; shipments: Shipment[]; events?: OrderEvent[]
-  items: CommerceOrderLine[]
+  items: CommerceOrderLine[]; item_count?: number
   id: string; buyer_id: number; amount: number; currency: string; status: string; fulfillment_status: string
   email: string; customer_name: string; created_at: string; paid_attempt: string; item: CommerceOffer; quantity: number
   address: { phone: string; street: string; postcode: string; city: string; state: string; country: string }
@@ -149,7 +149,15 @@ export type RedirectRule = {
   preserve_query: boolean
   note: string
 }
-export const getRedirects = () => request<{ items: RedirectRule[]; site_id: number }>("/api/admin/redirects")
+export const getRedirects = (params?: { page?: number; page_size?: number; q?: string; export?: boolean }) =>
+  request<{ items: RedirectRule[]; total: number; page: number; page_size: number; site_id: number }>(
+    `/api/admin/redirects${query({
+      page: params?.page,
+      page_size: params?.page_size,
+      q: params?.q,
+      export: params?.export ? 1 : undefined,
+    })}`,
+  )
 export const saveRedirect = (input: RedirectRule) => request(input.id ? `/api/admin/redirects/${input.id}` : "/api/admin/redirects", { method: input.id ? "PUT" : "POST", body: JSON.stringify(input) })
 export const deleteRedirect = (id: number) => request(`/api/admin/redirects/${id}`, { method: "DELETE" })
 export const importRedirects = (items: unknown[]) => request<{ imported: number }>("/api/admin/redirects/import", { method: "POST", body: JSON.stringify({ items }) })
@@ -818,8 +826,8 @@ export type TemplateLabelsResponse = {
   page_size: number
   total: number
   items: TemplateLabel[]
-  categories: TemplateLabelCategory[]
-  template_tags: TemplateTag[]
+  categories?: TemplateLabelCategory[]
+  template_tags?: TemplateTag[]
 }
 
 export type UpdateCheck = {
@@ -1235,6 +1243,10 @@ export function getFeedbacks(page: number, pageSize: number, classId?: number, s
   )
 }
 
+export function getFeedbackItem(id: number) {
+  return request<FeedbackItem>(`/api/admin/feedback/${id}`)
+}
+
 export function updateFeedbackState(id: number, state: number) {
   return request<{ ok: boolean }>(`/api/admin/feedback/${id}`, {
     method: "PATCH",
@@ -1420,8 +1432,26 @@ export function updateThemeAssignment(key: string, templatePath: string) {
   })
 }
 
-export function getTemplateLabels(page = 1, queryText = "", categoryID = 0) {
-  return request<TemplateLabelsResponse>(`/api/admin/templates/label-templates${query({ page, page_size: 20, q: queryText, category_id: categoryID })}`)
+export function getTemplateLabels(
+  page = 1,
+  queryText = "",
+  categoryID = 0,
+  options?: { includeTags?: boolean; includeCategories?: boolean },
+) {
+  return request<TemplateLabelsResponse>(
+    `/api/admin/templates/label-templates${query({
+      page,
+      page_size: 20,
+      q: queryText,
+      category_id: categoryID,
+      include_tags: options?.includeTags === false ? 0 : undefined,
+      include_categories: options?.includeCategories === false ? 0 : undefined,
+    })}`,
+  )
+}
+
+export function getTemplateLabel(id: number) {
+  return request<TemplateLabel>(`/api/admin/templates/label-templates/${id}`)
 }
 
 export function createTemplateLabel(input: TemplateLabelInput, publish = false) {
@@ -1588,8 +1618,10 @@ export const saveMemberGroup = (input: Partial<MemberGroup> & { id?: number }) =
   request("/api/admin/member-groups", { method: input.id ? "PATCH" : "POST", body: JSON.stringify(input) })
 export const deleteMemberGroup = (id: number) =>
   request("/api/admin/member-groups", { method: "DELETE", body: JSON.stringify({ id }) })
-export const getMemberGroupMembers = (id: number, siteId?: number) =>
-  request<{ items: MemberGroupMember[] }>(`/api/admin/member-groups?group_id=${id}${siteId ? `&site_id=${siteId}` : ""}`)
+export const getMemberGroupMembers = (id: number, siteId?: number, page = 1, pageSize = 30) =>
+  request<{ items: MemberGroupMember[]; total: number; page: number; page_size: number }>(
+    `/api/admin/member-groups${query({ group_id: id, site_id: siteId || undefined, page, page_size: pageSize })}`,
+  )
 export const assignMemberGroup = (user_id: number, group_id: number, expires_at?: string) =>
   request("/api/admin/member-groups", { method: "POST", body: JSON.stringify({ user_id, group_id, expires_at: expires_at || null }) })
 export const removeMemberGroup = (user_id: number, group_id: number) =>

@@ -16,8 +16,8 @@ type templateLabelsResponse struct {
 	PageSize     int                      `json:"page_size"`
 	Total        int64                    `json:"total"`
 	Items        []templatelabel.Label    `json:"items"`
-	Categories   []templatelabel.Category `json:"categories"`
-	TemplateTags []generator.TemplateTag  `json:"template_tags"`
+	Categories   []templatelabel.Category `json:"categories,omitempty"`
+	TemplateTags []generator.TemplateTag  `json:"template_tags,omitempty"`
 }
 
 func (s *Server) adminThemeLabelTemplates(response http.ResponseWriter, request *http.Request) {
@@ -60,20 +60,29 @@ func (s *Server) adminThemeLabelTemplates(response http.ResponseWriter, request 
 	page := positiveInt(request.URL.Query().Get("page"), 1)
 	pageSize := positiveInt(request.URL.Query().Get("page_size"), 20)
 	categoryID := parseIntOrZero(request.URL.Query().Get("category_id"))
-	result, err := templatelabel.ListForSite(request.Context(), s.database, siteID, request.URL.Query().Get("q"), categoryID, page, pageSize)
+	result, err := templatelabel.ListSummariesForSite(request.Context(), s.readDB(), siteID, request.URL.Query().Get("q"), categoryID, page, pageSize)
 	if err != nil {
 		http.Error(response, "database error", http.StatusInternalServerError)
 		return
 	}
-	categories, err := templatelabel.Categories(request.Context(), s.database)
-	if err != nil {
-		http.Error(response, "database error", http.StatusInternalServerError)
-		return
+	payload := templateLabelsResponse{
+		Page:     result.Page,
+		PageSize: result.PageSize,
+		Total:    result.Total,
+		Items:    result.Items,
 	}
-	writeJSON(response, http.StatusOK, templateLabelsResponse{
-		Page: result.Page, PageSize: result.PageSize, Total: result.Total,
-		Items: result.Items, Categories: categories, TemplateTags: generator.TemplateTags(),
-	})
+	if request.URL.Query().Get("include_categories") != "0" && request.URL.Query().Get("include_categories") != "false" {
+		categories, err := templatelabel.Categories(request.Context(), s.readDB())
+		if err != nil {
+			http.Error(response, "database error", http.StatusInternalServerError)
+			return
+		}
+		payload.Categories = categories
+	}
+	if request.URL.Query().Get("include_tags") != "0" && request.URL.Query().Get("include_tags") != "false" {
+		payload.TemplateTags = generator.TemplateTags()
+	}
+	writeJSON(response, http.StatusOK, payload)
 }
 
 func (s *Server) adminThemeLabelTemplate(response http.ResponseWriter, request *http.Request, rawID string) {
@@ -97,7 +106,7 @@ func (s *Server) adminThemeLabelTemplate(response http.ResponseWriter, request *
 	}
 	switch request.Method {
 	case http.MethodGet:
-		item, err := templatelabel.GetForSite(request.Context(), s.database, siteID, id)
+		item, err := templatelabel.GetForSite(request.Context(), s.readDB(), siteID, id)
 		if err == sql.ErrNoRows {
 			http.Error(response, "标签模板不存在", http.StatusNotFound)
 			return

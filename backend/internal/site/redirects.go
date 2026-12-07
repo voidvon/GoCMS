@@ -164,12 +164,36 @@ func (s *Server) adminRedirects(w http.ResponseWriter, r *http.Request) {
 	}
 	part := strings.Trim(strings.TrimPrefix(strings.ToLower(r.URL.Path), "/api/admin/redirects"), "/")
 	if part == "" && r.Method == http.MethodGet {
-		items, err := listRedirects(r.Context(), s.database, siteID)
+		if r.URL.Query().Get("export") == "1" {
+			items, err := listRedirects(r.Context(), s.readDB(), siteID)
+			if err != nil {
+				accountError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"items":     items,
+				"total":     len(items),
+				"page":      1,
+				"page_size": len(items),
+				"site_id":   siteID,
+			})
+			return
+		}
+		page := positiveInt(r.URL.Query().Get("page"), 1)
+		pageSize := min(positiveInt(r.URL.Query().Get("page_size"), 20), 100)
+		search := strings.TrimSpace(r.URL.Query().Get("q"))
+		items, total, err := listRedirectsPage(r.Context(), s.readDB(), siteID, search, page, pageSize)
 		if err != nil {
 			accountError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"items": items, "site_id": siteID})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items":     items,
+			"total":     total,
+			"page":      page,
+			"page_size": pageSize,
+			"site_id":   siteID,
+		})
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
@@ -260,6 +284,40 @@ func listRedirects(ctx context.Context, database *sql.DB, siteID int64) ([]redir
 		items = append(items, rule)
 	}
 	return items, rows.Err()
+}
+
+func listRedirectsPage(ctx context.Context, database *sql.DB, siteID int64, search string, page, pageSize int) ([]redirectRule, int64, error) {
+	where := `site_id = ?`
+	args := []any{siteID}
+	if search != "" {
+		pattern := "%" + search + "%"
+		where += ` AND (source_path LIKE ? OR target_url LIKE ? OR note LIKE ?)`
+		args = append(args, pattern, pattern, pattern)
+	}
+	var total int64
+	if err := database.QueryRowContext(ctx, `SELECT COUNT(*) FROM gocms_redirect WHERE `+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	offset := (page - 1) * pageSize
+	if total == 0 || int64(offset) >= total {
+		return []redirectRule{}, total, nil
+	}
+	pageArgs := append(append([]any{}, args...), pageSize, offset)
+	rows, err := database.QueryContext(ctx, `SELECT id, match_type, source_path, target_url, status_code, enabled, preserve_query, note
+		FROM gocms_redirect WHERE `+where+` ORDER BY id DESC LIMIT ? OFFSET ?`, pageArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	items := make([]redirectRule, 0, pageSize)
+	for rows.Next() {
+		var rule redirectRule
+		if err := rows.Scan(&rule.ID, &rule.MatchType, &rule.SourcePath, &rule.TargetURL, &rule.StatusCode, &rule.Enabled, &rule.PreserveQuery, &rule.Note); err != nil {
+			return nil, 0, err
+		}
+		items = append(items, rule)
+	}
+	return items, total, rows.Err()
 }
 
 type redirectValidationError struct{ message string }

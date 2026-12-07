@@ -404,6 +404,66 @@ func ListForSite(ctx context.Context, database *sql.DB, siteID int64, query stri
 	return Page{Page: page, PageSize: pageSize, Total: total, Items: items}, nil
 }
 
+// ListSummariesForSite lists template label metadata for the admin sidebar
+// without reading large template code columns (content, temptext, listvar).
+func ListSummariesForSite(ctx context.Context, database *sql.DB, siteID int64, query string, categoryID int64, page, pageSize int) (Page, error) {
+	if siteID <= 0 {
+		siteID = 1
+	}
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = 20
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+	where := `l."site_id" = ?`
+	args := []any{siteID}
+	query = strings.TrimSpace(query)
+	if query != "" {
+		where += ` AND (l."key" LIKE ? OR l."name" LIKE ? OR l."description" LIKE ?)`
+		pattern := "%" + query + "%"
+		args = append(args, pattern, pattern, pattern)
+	}
+	if categoryID > 0 {
+		where += ` AND l."category_id" = ?`
+		args = append(args, categoryID)
+	}
+	var total int64
+	if err := database.QueryRowContext(ctx, `SELECT COUNT(*) FROM "gocms_template_label" l WHERE `+where, args...).Scan(&total); err != nil {
+		return Page{}, fmt.Errorf("count template labels: %w", err)
+	}
+	args = append(args, pageSize, (page-1)*pageSize)
+	rows, err := database.QueryContext(ctx, `
+		SELECT l."id", l."site_id", l."key", l."name", l."category_id", COALESCE(c."name", ''), l."context",
+		       l."description", l."sort_order", l."created_at", l."updated_at"
+		FROM "gocms_template_label" l
+		LEFT JOIN "gocms_template_label_category" c ON c."id" = l."category_id"
+		WHERE `+where+`
+		ORDER BY l."sort_order" ASC, l."id" DESC LIMIT ? OFFSET ?`, args...)
+	if err != nil {
+		return Page{}, fmt.Errorf("read template label summaries: %w", err)
+	}
+	defer rows.Close()
+	items := make([]Label, 0, pageSize)
+	for rows.Next() {
+		var item Label
+		if err := rows.Scan(
+			&item.ID, &item.SiteID, &item.Key, &item.Name, &item.CategoryID, &item.CategoryName, &item.Context,
+			&item.Description, &item.SortOrder, &item.CreatedAt, &item.UpdatedAt,
+		); err != nil {
+			return Page{}, fmt.Errorf("scan template label summary: %w", err)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return Page{}, fmt.Errorf("read template label summaries: %w", err)
+	}
+	return Page{Page: page, PageSize: pageSize, Total: total, Items: items}, nil
+}
+
 func Load(ctx context.Context, query queryer) ([]Label, error) {
 	return LoadForSite(ctx, query, 1)
 }

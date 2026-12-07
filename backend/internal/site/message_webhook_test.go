@@ -290,6 +290,65 @@ func TestFeedbackSubmitNotificationStates(t *testing.T) {
 	}
 }
 
+func TestAdminFeedbackListCompactAndSingleItemDetail(t *testing.T) {
+	server, database, token := newCategoryTestServer(t)
+
+	longContent := strings.Repeat("留言详情内容", 80) // > 200 runes
+	res, err := database.Exec(`
+		INSERT INTO "gocms_message"
+			("site_id", "class_id", "title", "name", "phone", "email", "address", "content", "extra_data", "ip", "state", "notification_status", "notification_error", "created_at")
+		VALUES (1, 1, '大段询盘', '李四', '13900001111', 'li@example.com', '上海市浦东新区XX路100号', ?, '{"company":"测试公司","model":"DN80"}', '127.0.0.1', 0, 'failed', 'HTTP 500 timeout', '2026-01-01 12:00:00')`, longContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// List returns truncated content preview and omits extra_data, address, and notification_error.
+	listResp := categoryRequest(t, server, token, http.MethodGet, "/api/admin/feedback?page=1&page_size=20", "")
+	if listResp.Code != http.StatusOK {
+		t.Fatalf("GET /api/admin/feedback = %d %s", listResp.Code, listResp.Body.String())
+	}
+	var listPage struct {
+		Items []FeedbackItem `json:"items"`
+		Total int            `json:"total"`
+	}
+	if err := json.Unmarshal(listResp.Body.Bytes(), &listPage); err != nil {
+		t.Fatal(err)
+	}
+	if listPage.Total != 1 || len(listPage.Items) != 1 {
+		t.Fatalf("unexpected feedback list: %+v", listPage)
+	}
+	item := listPage.Items[0]
+	if len([]rune(item.Content)) != 200 {
+		t.Fatalf("list content rune len = %d, want 200", len([]rune(item.Content)))
+	}
+	if item.Address != "" || item.NotificationError != "" || len(item.ExtraData) != 0 {
+		t.Fatalf("list leaked detail fields: address=%q notifErr=%q extra=%v", item.Address, item.NotificationError, item.ExtraData)
+	}
+	if item.NotificationStatus != "failed" {
+		t.Fatalf("list lost notification_status: %q", item.NotificationStatus)
+	}
+
+	// Single-item GET returns full content, extra_data, address, and notification_error.
+	for _, endpoint := range []string{fmt.Sprintf("/api/admin/feedback/%d", id), fmt.Sprintf("/api/admin/messages/%d", id)} {
+		detailResp := categoryRequest(t, server, token, http.MethodGet, endpoint, "")
+		if detailResp.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d %s", endpoint, detailResp.Code, detailResp.Body.String())
+		}
+		var full FeedbackItem
+		if err := json.Unmarshal(detailResp.Body.Bytes(), &full); err != nil {
+			t.Fatal(err)
+		}
+		if full.Content != longContent || full.Address != "上海市浦东新区XX路100号" || full.NotificationError != "HTTP 500 timeout" || full.ExtraData["company"] != "测试公司" {
+			t.Fatalf("detail %s missing fields: contentLen=%d addr=%q err=%q extra=%v",
+				endpoint, len(full.Content), full.Address, full.NotificationError, full.ExtraData)
+		}
+	}
+}
+
 func submitPublicMessage(t *testing.T, server *Server, title string) int64 {
 	t.Helper()
 	form := url.Values{

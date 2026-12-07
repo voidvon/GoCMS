@@ -1,5 +1,5 @@
 import { useDialogState } from "@/lib/use-dialog-state"
-import { useEffect, useMemo, useState, type FormEvent } from "react"
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import {
   BookOpen,
   Check,
@@ -22,6 +22,7 @@ import {
   createTemplateLabelCategory,
   deleteTemplateLabel,
   deleteTemplateLabelCategory,
+  getTemplateLabel,
   getTemplateLabels,
   updateTemplateLabel,
   updateTemplateLabelCategory,
@@ -209,6 +210,9 @@ export function TemplateLabelsPanel() {
   const [notice, setNotice] = useState("")
   const [mode, setMode] = useState<"new" | "edit">("new")
   const [selectedID, setSelectedID] = useState<number | null>(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const detailReqRef = useRef(0)
+  const tagsLoadedRef = useRef(false)
   const [form, setForm] = useState<TemplateLabelInput>(emptyLabel)
   const [saving, setSaving] = useState(false)
   const [copied, setCopied] = useState<"call" | "temptext" | "listvar" | "">("")
@@ -227,12 +231,16 @@ export function TemplateLabelsPanel() {
 
   useEffect(() => {
     let active = true
-    getTemplateLabels(page, appliedQuery, categoryID)
+    const needTags = !tagsLoadedRef.current
+    getTemplateLabels(page, appliedQuery, categoryID, { includeTags: needTags })
       .then((response) => {
         if (!active) return
         setItems(response.items)
-        setCategories(response.categories)
-        setBuiltinTags(response.template_tags)
+        if (response.categories) setCategories(response.categories)
+        if (response.template_tags) {
+          setBuiltinTags(response.template_tags)
+          tagsLoadedRef.current = true
+        }
         setTotal(response.total)
         setError("")
       })
@@ -284,13 +292,30 @@ export function TemplateLabelsPanel() {
   }
 
   function selectItem(item: TemplateLabel) {
+    const reqID = ++detailReqRef.current
     setMode("edit")
     setSelectedID(item.id)
     setForm(labelInput(item))
     setNotice("")
+    setDetailLoading(true)
+    getTemplateLabel(item.id)
+      .then((detail) => {
+        if (detailReqRef.current !== reqID) return
+        setForm(labelInput(detail))
+        setError("")
+      })
+      .catch((loadError) => {
+        if (detailReqRef.current !== reqID) return
+        setError(loadError instanceof Error ? loadError.message : "读取标签模板详情失败")
+      })
+      .finally(() => {
+        if (detailReqRef.current === reqID) setDetailLoading(false)
+      })
   }
 
   function openNew() {
+    detailReqRef.current += 1
+    setDetailLoading(false)
     setMode("new")
     setSelectedID(null)
     setForm(emptyLabel)
@@ -968,14 +993,14 @@ export function TemplateLabelsPanel() {
             </Button>
             <Button
               onClick={() => void save()}
-              disabled={saving || !form.key.trim() || !form.name.trim()}
+              disabled={saving || detailLoading || !form.key.trim() || !form.name.trim()}
             >
               {saving ? <LoaderCircle className="animate-spin" /> : <Save />}
               保存模板
             </Button>
             <Button
               onClick={() => void save(true)}
-              disabled={saving || !form.key.trim() || !form.name.trim()}
+              disabled={saving || detailLoading || !form.key.trim() || !form.name.trim()}
             >
               保存并发布
             </Button>

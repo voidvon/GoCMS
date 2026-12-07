@@ -216,14 +216,22 @@ func (s *Server) adminMemberGroups(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listMemberGroupMembers(w http.ResponseWriter, r *http.Request, siteID int64) {
-	groupID := r.URL.Query().Get("group_id")
-	rows, err := s.database.QueryContext(r.Context(), `SELECT u.id,u.username,u.email,u.display_name,m.status,m.expires_at FROM gocms_user_group_member m JOIN gocms_user_group g ON g.id=m.group_id JOIN gocms_user u ON u.id=m.user_id WHERE m.group_id=? AND g.site_id=? ORDER BY u.id DESC`, groupID, siteID)
+	groupID := strings.TrimSpace(r.URL.Query().Get("group_id"))
+	page := positiveInt(r.URL.Query().Get("page"), 1)
+	pageSize := min(positiveInt(r.URL.Query().Get("page_size"), 50), 100)
+	offset := (page - 1) * pageSize
 
-	if err != nil {
+	var total int64
+	if err := s.readDB().QueryRowContext(r.Context(), `
+		SELECT COUNT(*)
+		FROM gocms_user_group_member m
+		JOIN gocms_user_group g ON g.id = m.group_id
+		JOIN gocms_user u ON u.id = m.user_id
+		WHERE m.group_id = ? AND g.site_id = ?`, groupID, siteID).Scan(&total); err != nil {
 		accountError(w, err)
 		return
 	}
-	defer rows.Close()
+
 	type item struct {
 		ID          int64   `json:"id"`
 		Username    string  `json:"username"`
@@ -233,13 +241,37 @@ func (s *Server) listMemberGroupMembers(w http.ResponseWriter, r *http.Request, 
 		ExpiresAt   *string `json:"expires_at"`
 	}
 	out := []item{}
-	for rows.Next() {
-		var x item
-		if err := rows.Scan(&x.ID, &x.Username, &x.Email, &x.DisplayName, &x.Status, &x.ExpiresAt); err != nil {
+	if total > 0 && int64(offset) < total {
+		rows, err := s.readDB().QueryContext(r.Context(), `
+			SELECT u.id, u.username, u.email, u.display_name, m.status, m.expires_at
+			FROM gocms_user_group_member m
+			JOIN gocms_user_group g ON g.id = m.group_id
+			JOIN gocms_user u ON u.id = m.user_id
+			WHERE m.group_id = ? AND g.site_id = ?
+			ORDER BY u.id DESC
+			LIMIT ? OFFSET ?`, groupID, siteID, pageSize, offset)
+		if err != nil {
 			accountError(w, err)
 			return
 		}
-		out = append(out, x)
+		defer rows.Close()
+		for rows.Next() {
+			var x item
+			if err := rows.Scan(&x.ID, &x.Username, &x.Email, &x.DisplayName, &x.Status, &x.ExpiresAt); err != nil {
+				accountError(w, err)
+				return
+			}
+			out = append(out, x)
+		}
+		if err := rows.Err(); err != nil {
+			accountError(w, err)
+			return
+		}
 	}
-	writeJSON(w, 200, map[string]any{"items": out})
+	writeJSON(w, 200, map[string]any{
+		"items":     out,
+		"total":     total,
+		"page":      page,
+		"page_size": pageSize,
+	})
 }

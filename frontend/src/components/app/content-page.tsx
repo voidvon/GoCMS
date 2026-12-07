@@ -1400,12 +1400,11 @@ export function ContentPage({ user }: { user: AdminUser }) {
   const [deleteSaving, setDeleteSaving] = useState(false)
   const [publishingID, setPublishingID] = useState<number | null>(null)
 
-  const { activeLang, refreshLanguages } = useLanguage()
+  const { activeLang, ready: langReady } = useLanguage()
 
   const categoryOptions = useMemo(() => flattenCategoryTree(categories).filter((c) => c.page_type !== "link"), [categories])
 
   useEffect(() => {
-    getCategoryOptions(activeLang).then(setCategories).catch(() => setCategories([]))
     getContentEditorSchema().then(({ models, fields }) => {
       setModels(models)
       setModelFields(fields)
@@ -1413,9 +1412,15 @@ export function ContentPage({ user }: { user: AdminUser }) {
       setModels([])
       setModelFields([])
     })
-  }, [activeLang])
+  }, [])
 
   useEffect(() => {
+    if (!langReady) return
+    getCategoryOptions(activeLang).then(setCategories).catch(() => setCategories([]))
+  }, [activeLang, langReady])
+
+  useEffect(() => {
+    if (!langReady) return
     let active = true
     getContent(page, pageSize, appliedQuery, categoryID, activeLang, true, visibility === "all" ? undefined : visibility)
       .then((response) => {
@@ -1438,37 +1443,38 @@ export function ContentPage({ user }: { user: AdminUser }) {
     return () => {
       active = false
     }
-  }, [appliedQuery, categoryID, visibility, page, activeLang, reload])
+  }, [appliedQuery, categoryID, visibility, page, activeLang, langReady, reload])
 
   useEffect(() => {
     const id = Number(new URLSearchParams(window.location.search).get("edit"))
     if (!Number.isSafeInteger(id) || id < 1) return
-    let active = true
-    getContentItem(id).then((item) => {
-      if (!active) return
-      setEditing(item)
-      setEditingDetail(item)
-      setEditorOpen(true)
-    }).catch((err) => {
-      if (active) setError(err instanceof Error ? err.message : "关联内容加载失败")
-    })
-    return () => { active = false }
+    setEditing({ id })
+    setEditingDetail(null)
+    setEditorOpen(true)
   }, [])
 
   const editingID = editing?.id
   useEffect(() => {
+    if (!langReady || !editingID || !editorOpen) return
     let active = true
-    if (editingID && editorOpen) {
-      void getContentItem(editingID, activeLang)
-        .then((detail) => {
-          if (active) setEditingDetail(detail)
-        })
-        .catch(() => {})
-    }
+    setEditorLoading(true)
+    getContentItem(editingID, activeLang)
+      .then((detail) => {
+        if (!active) return
+        setEditingDetail(detail)
+      })
+      .catch((loadError) => {
+        if (!active) return
+        setError(loadError instanceof Error ? loadError.message : "内容详情加载失败")
+        setEditorOpen(false)
+      })
+      .finally(() => {
+        if (active) setEditorLoading(false)
+      })
     return () => {
       active = false
     }
-  }, [activeLang, editingID, editorOpen])
+  }, [activeLang, langReady, editingID, editorOpen])
 
   const formContent = useMemo<ContentInput>(() => {
     if (!editingDetail) {
@@ -1523,26 +1529,16 @@ export function ContentPage({ user }: { user: AdminUser }) {
   }
 
   function openNew() {
-    void refreshLanguages()
     setEditing(null)
     setEditingDetail(null)
+    setEditorLoading(false)
     setEditorOpen(true)
   }
 
-  async function openEdit(item: ContentListItem) {
-    void refreshLanguages()
+  function openEdit(item: ContentListItem) {
     setEditing(item)
     setEditingDetail(null)
     setEditorOpen(true)
-    setEditorLoading(true)
-    try {
-      setEditingDetail(await getContentItem(item.id, activeLang))
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "内容详情加载失败")
-      setEditorOpen(false)
-    } finally {
-      setEditorLoading(false)
-    }
   }
 
   function closeEditor(open: boolean) {

@@ -344,6 +344,7 @@ type Order struct {
 	CreatedAt         string      `json:"created_at"`
 	Item              Offer       `json:"item"`
 	Quantity          int64       `json:"quantity"`
+	ItemCount         int64       `json:"item_count,omitempty"`
 	Attempts          []Attempt   `json:"attempts,omitempty"`
 	Refunds           []Refund    `json:"refunds,omitempty"`
 }

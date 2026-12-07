@@ -131,6 +131,54 @@ func (s *Server) loadSiteCategoryListTranslations(ctx context.Context, siteID in
 	return result, rows.Err()
 }
 
+type publicContentSummaryTranslation struct {
+	title         string
+	summary       string
+	publishStatus string
+}
+
+// loadPublicContentSummaryTranslationsForIDs loads only lightweight list/search
+// translation fields (title, summary, publish_status), skipping full HTML body
+// and extra_data blobs.
+func (s *Server) loadPublicContentSummaryTranslationsForIDs(ctx context.Context, contentIDs []int64) (map[int64]map[string]publicContentSummaryTranslation, error) {
+	result := make(map[int64]map[string]publicContentSummaryTranslation, len(contentIDs))
+	if len(contentIDs) == 0 {
+		return result, nil
+	}
+
+	placeholders := make([]string, len(contentIDs))
+	args := make([]any, len(contentIDs))
+	for i, id := range contentIDs {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+
+	rows, err := s.readDB().QueryContext(ctx, `
+		SELECT "content_id", "lang", "title", "summary", COALESCE("publish_status", 'published')
+		FROM "`+db.ContentTranslationTable+`"
+		WHERE "content_id" IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var cid int64
+		var lang, title, summary, status string
+		if err := rows.Scan(&cid, &lang, &title, &summary, &status); err == nil {
+			if result[cid] == nil {
+				result[cid] = make(map[string]publicContentSummaryTranslation)
+			}
+			result[cid][lang] = publicContentSummaryTranslation{
+				title:         title,
+				summary:       summary,
+				publishStatus: status,
+			}
+		}
+	}
+	return result, rows.Err()
+}
+
 func (s *Server) loadContentTranslationsForIDs(ctx context.Context, contentIDs []int64) (map[int64]map[string]ContentTranslationItem, error) {
 	result := make(map[int64]map[string]ContentTranslationItem)
 	if len(contentIDs) == 0 {

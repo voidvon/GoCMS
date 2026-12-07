@@ -76,8 +76,41 @@ func TestAdminTemplateLabelManagement(t *testing.T) {
 	if listed.PageSize != 20 || listed.Total != 1 || len(listed.Items) != 1 || len(listed.Categories) != 1 {
 		t.Fatalf("unexpected template labels response: %+v", listed)
 	}
+	// List endpoint should omit template source bodies while preserving summary metadata.
+	if listed.Items[0].Content != "" || listed.Items[0].Temptext != "" || listed.Items[0].Listvar != "" {
+		t.Fatalf("list endpoint leaked template code: %+v", listed.Items[0])
+	}
+	if len(listed.TemplateTags) == 0 {
+		t.Fatalf("default list should include template_tags")
+	}
 
+	// Optional flags allow clients to omit static template_tags and categories on pagination/variable requests.
+	compactListResponse := request(http.MethodGet, "/api/admin/theme/label-templates?page=1&page_size=20&include_tags=0&include_categories=0", "")
+	if compactListResponse.Code != http.StatusOK {
+		t.Fatalf("compact list status = %d: %s", compactListResponse.Code, compactListResponse.Body.String())
+	}
+	var compactListed templateLabelsResponse
+	if err := json.Unmarshal(compactListResponse.Body.Bytes(), &compactListed); err != nil {
+		t.Fatal(err)
+	}
+	if len(compactListed.TemplateTags) != 0 || len(compactListed.Categories) != 0 || len(compactListed.Items) != 1 {
+		t.Fatalf("compact list did not omit optional blocks: %+v", compactListed)
+	}
+
+	// Single-item detail endpoint returns full template source code.
 	id := strconv.FormatInt(createdLabel.Item.ID, 10)
+	detailResponse := request(http.MethodGet, "/api/admin/theme/label-templates/"+id, "")
+	if detailResponse.Code != http.StatusOK {
+		t.Fatalf("detail template label status = %d: %s", detailResponse.Code, detailResponse.Body.String())
+	}
+	var detail templatelabel.Label
+	if err := json.Unmarshal(detailResponse.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Temptext == "" || detail.Listvar == "" {
+		t.Fatalf("detail endpoint missing template code: %+v", detail)
+	}
+
 	updateResponse := request(http.MethodPut, "/api/admin/theme/label-templates/"+id, `{"key":"article-card","name":"文章卡片新版","category_id":`+strconv.FormatInt(createdCategory.Category.ID, 10)+`,"context":"detail","temptext":"<ul class=\"news-list\">[!--list.temp--]<!--list.var1-->[!--list.temp--]</ul>","listvar":"<li><a href=\"[!--url--]\">[!--title--]</a></li>"}`)
 	if updateResponse.Code != http.StatusOK {
 		t.Fatalf("update template label status = %d: %s", updateResponse.Code, updateResponse.Body.String())

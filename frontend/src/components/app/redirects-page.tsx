@@ -25,35 +25,55 @@ export function RedirectsPage({ user }: { user: AdminUser }) {
   const permissions = user.site_permissions?.[activeSiteId] ?? user.permissions
   const canManage = user.is_super || permissions.includes("*") || permissions.includes("redirects.manage")
   const [items, setItems] = useState<RedirectRule[]>([])
+  const [total, setTotal] = useState(0)
   const [query, setQuery] = useState("")
+  const [appliedQuery, setAppliedQuery] = useState("")
   const [page, setPage] = useState(1)
   const [loading, setLoading] = useState(true)
   const [failed, setFailed] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [exporting, setExporting] = useState(false)
   const [editing, setEditing, editDialog] = useDialogState<RedirectRule>()
   const [removing, setRemoving, removeDialog] = useDialogState<RedirectRule>()
   const fileInput = useRef<HTMLInputElement>(null)
   const mounted = useRef(true)
   const loadSequence = useRef(0)
-  const reload = useCallback(() => {
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setAppliedQuery(query.trim())
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [query])
+
+  const reload = useCallback((targetPage = page, targetQuery = appliedQuery) => {
     const sequence = ++loadSequence.current
-    return getRedirects().then(result => {
-      if (mounted.current && sequence === loadSequence.current) { setItems(result.items); setFailed(false) }
+    return getRedirects({ page: targetPage, page_size: pageSize, q: targetQuery || undefined }).then(result => {
+      if (!mounted.current || sequence !== loadSequence.current) return
+      const lastPage = Math.max(1, Math.ceil(result.total / pageSize))
+      if (targetPage > lastPage) {
+        setPage(lastPage)
+        return
+      }
+      setItems(result.items)
+      setTotal(result.total)
+      setFailed(false)
     }).catch(error => {
       if (mounted.current && sequence === loadSequence.current) { setFailed(true); showError(error) }
     }).finally(() => {
       if (mounted.current && sequence === loadSequence.current) setLoading(false)
     })
-  }, [])
+  }, [appliedQuery, page])
   useEffect(() => {
     mounted.current = true
-    void reload()
+    setLoading(true)
+    void reload(page, appliedQuery)
     return () => { mounted.current = false }
-  }, [reload])
+  }, [reload, page, appliedQuery])
 
   function refresh() {
     setLoading(true)
-    return reload()
+    return reload(page, appliedQuery)
   }
 
   async function persist(rule: RedirectRule, closeDialog = false) {
@@ -101,24 +121,32 @@ export function RedirectsPage({ user }: { user: AdminUser }) {
     } catch (error) { if (mounted.current) showError(error) }
     finally { if (mounted.current) setSaving(false) }
   }
-  function exportFile() {
-    const data = { items: items.map(({ id: _id, ...rule }) => rule) }
-    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }))
-    const link = document.createElement("a")
-    link.href = url
-    link.download = `redirects-site-${activeSiteId}.json`
-    link.click()
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  async function exportFile() {
+    if (exporting) return
+    setExporting(true)
+    try {
+      const result = await getRedirects({ export: true })
+      if (!mounted.current) return
+      const data = { items: result.items.map(({ id: _id, ...rule }) => rule) }
+      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }))
+      const link = document.createElement("a")
+      link.href = url
+      link.download = `redirects-site-${activeSiteId}.json`
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (error) {
+      if (mounted.current) showError(error, "导出重定向规则失败")
+    } finally {
+      if (mounted.current) setExporting(false)
+    }
   }
   function update(patch: Partial<RedirectRule>) { if (editing) setEditing({ ...editing, ...patch }) }
-  const matches = items.filter(rule => `${rule.source_path} ${rule.target_url} ${rule.note}`.toLowerCase().includes(query.trim().toLowerCase()))
-  const totalPages = Math.max(1, Math.ceil(matches.length / pageSize))
+  const totalPages = Math.max(1, Math.ceil(total / pageSize))
   const currentPage = Math.min(page, totalPages)
-  const visible = matches.slice((currentPage - 1) * pageSize, currentPage * pageSize)
   const regex = editing?.match_type === "regex"
   const listStatus = (loading && (failed || items.length === 0) && "正在读取重定向规则…")
     || (failed && "重定向规则加载失败，可点击刷新重试。")
-    || (matches.length === 0 && (query.trim() ? "没有匹配的规则" : "还没有重定向规则，添加旧路径和对应的新地址即可。"))
+    || (total === 0 && (appliedQuery ? "没有匹配的规则" : "还没有重定向规则，添加旧路径和对应的新地址即可。"))
 
   return <>
     <div className="space-y-4 lg:flex lg:h-full lg:min-h-0 lg:flex-col lg:space-y-0 lg:gap-4">
@@ -126,7 +154,7 @@ export function RedirectsPage({ user }: { user: AdminUser }) {
         <div className="relative w-full sm:w-80"><Search className="pointer-events-none absolute start-3 top-2.5 size-4 text-muted-foreground" /><Input aria-label="搜索重定向规则" className="ps-9" placeholder="搜索旧路径、目标地址或备注" value={query} onChange={e => { setQuery(e.target.value); setPage(1) }} /></div>
         <div className="flex flex-wrap gap-2">
           <Button type="button" variant="outline" disabled={loading || saving} onClick={() => void refresh()} aria-label="刷新重定向规则"><RefreshCw className="size-4" />刷新</Button>
-          <Button type="button" variant="outline" disabled={loading || failed || saving || !items.length} onClick={exportFile}><Download className="size-4" />导出</Button>
+          <Button type="button" variant="outline" disabled={loading || failed || saving || exporting || total === 0} onClick={() => void exportFile()}><Download className="size-4" />导出</Button>
           <Button type="button" variant="outline" disabled={!canManage || saving || loading} onClick={() => fileInput.current?.click()}><Upload className="size-4" />导入 JSON</Button>
           <Button type="button" disabled={!canManage || saving} onClick={() => setEditing(emptyRule())}><Plus className="size-4" />新增规则</Button>
           <input ref={fileInput} className="hidden" type="file" accept=".json,application/json" aria-label="导入重定向 JSON 文件" onChange={event => void importFile(event)} />
@@ -140,7 +168,7 @@ export function RedirectsPage({ user }: { user: AdminUser }) {
       <PaginatedTable
         page={currentPage}
         totalPages={totalPages}
-        total={matches.length}
+        total={total}
         pageSize={pageSize}
         loading={loading || failed}
         onPageChange={setPage}
@@ -162,7 +190,7 @@ export function RedirectsPage({ user }: { user: AdminUser }) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {visible.map(rule => {
+              {items.map(rule => {
                 const matchLabel = rule.match_type === "regex" ? "正则" : "精确"
                 const ruleLabel = `${matchLabel}规则 ${rule.source_path}`
                 return <TableRow key={rule.id}>

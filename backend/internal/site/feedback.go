@@ -29,9 +29,9 @@ type FeedbackItem struct {
 	State              int64          `json:"state"`
 	ContentID          int64          `json:"content_id"`
 	IP                 string         `json:"ip"`
-	ExtraData          map[string]any `json:"extra_data"`
+	ExtraData          map[string]any `json:"extra_data,omitempty"`
 	NotificationStatus string         `json:"notification_status"`
-	NotificationError  string         `json:"notification_error"`
+	NotificationError  string         `json:"notification_error,omitempty"`
 	NotifiedAt         string         `json:"notified_at"`
 }
 
@@ -250,7 +250,7 @@ func (s *Server) adminFeedbacks(response http.ResponseWriter, request *http.Requ
 
 	var total int64
 	countQuery := `SELECT COUNT(*) FROM "gocms_message" m WHERE ` + whereSQL
-	if err := s.database.QueryRowContext(request.Context(), countQuery, args...).Scan(&total); err != nil {
+	if err := s.readDB().QueryRowContext(request.Context(), countQuery, args...).Scan(&total); err != nil {
 		http.Error(response, "database error", http.StatusInternalServerError)
 		return
 	}
@@ -258,18 +258,16 @@ func (s *Server) adminFeedbacks(response http.ResponseWriter, request *http.Requ
 	query := `
 		SELECT m."id", m."class_id", COALESCE(c."name", '') as class_name,
 		       COALESCE(m."title", ''), COALESCE(m."name", ''), COALESCE(m."phone", ''),
-		       COALESCE(m."mobile", ''), COALESCE(m."email", ''), COALESCE(m."address", ''),
-		       COALESCE(m."content", ''), COALESCE(m."created_at", ''), COALESCE(m."state", 0),
-		       COALESCE(m."content_id", 0), COALESCE(m."ip", ''), COALESCE(m."extra_data", '{}'),
-		       COALESCE(m."notification_status", ''), COALESCE(m."notification_error", ''),
-		       COALESCE(m."notified_at", '')
+		       SUBSTR(COALESCE(m."content", ''), 1, 200), COALESCE(m."created_at", ''), COALESCE(m."state", 0),
+		       COALESCE(m."ip", ''),
+		       COALESCE(m."notification_status", ''), COALESCE(m."notified_at", '')
 		FROM "gocms_message" m
 		LEFT JOIN "` + db.FeedbackClassTable + `" c ON c."id" = m."class_id"
 		WHERE ` + whereSQL + `
 		ORDER BY m."id" DESC LIMIT ? OFFSET ?`
 
 	queryArgs := append(args, pageSize, (page-1)*pageSize)
-	rows, err := s.database.QueryContext(request.Context(), query, queryArgs...)
+	rows, err := s.readDB().QueryContext(request.Context(), query, queryArgs...)
 	if err != nil {
 		http.Error(response, "database error", http.StatusInternalServerError)
 		return
@@ -279,11 +277,9 @@ func (s *Server) adminFeedbacks(response http.ResponseWriter, request *http.Requ
 	items := make([]FeedbackItem, 0, pageSize)
 	for rows.Next() {
 		var item FeedbackItem
-		var extraJSON string
 		if err := rows.Scan(&item.ID, &item.ClassID, &item.ClassName, &item.Title, &item.Name, &item.Phone,
-			&item.Mobile, &item.Email, &item.Address, &item.Content, &item.CreatedAt, &item.State,
-			&item.ContentID, &item.IP, &extraJSON, &item.NotificationStatus, &item.NotificationError,
-			&item.NotifiedAt); err != nil {
+			&item.Content, &item.CreatedAt, &item.State,
+			&item.IP, &item.NotificationStatus, &item.NotifiedAt); err != nil {
 			http.Error(response, "database error", http.StatusInternalServerError)
 			return
 		}
@@ -291,11 +287,11 @@ func (s *Server) adminFeedbacks(response http.ResponseWriter, request *http.Requ
 		// endpoint and the EmpireCMS importer both write local time).
 		item.CreatedAt = timestamps.Local(item.CreatedAt)
 		item.NotifiedAt = timestamps.Local(item.NotifiedAt)
-		_ = json.Unmarshal([]byte(extraJSON), &item.ExtraData)
-		if item.ExtraData == nil {
-			item.ExtraData = make(map[string]any)
-		}
 		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		http.Error(response, "database error", http.StatusInternalServerError)
+		return
 	}
 
 	writeJSON(response, http.StatusOK, map[string]any{
@@ -316,7 +312,7 @@ func (s *Server) adminFeedbackItem(response http.ResponseWriter, request *http.R
 		return
 	}
 	var msgSiteID int64
-	if err := s.database.QueryRowContext(request.Context(), `SELECT "site_id" FROM "gocms_message" WHERE "id" = ?`, id).Scan(&msgSiteID); err != nil {
+	if err := s.readDB().QueryRowContext(request.Context(), `SELECT "site_id" FROM "gocms_message" WHERE "id" = ?`, id).Scan(&msgSiteID); err != nil {
 		if err == sql.ErrNoRows {
 			http.Error(response, "not found", http.StatusNotFound)
 		} else {
@@ -330,6 +326,41 @@ func (s *Server) adminFeedbackItem(response http.ResponseWriter, request *http.R
 		return
 	}
 	switch request.Method {
+	case http.MethodGet:
+		var item FeedbackItem
+		var extraJSON string
+		err := s.readDB().QueryRowContext(request.Context(), `
+			SELECT m."id", m."class_id", COALESCE(c."name", '') as class_name,
+			       COALESCE(m."title", ''), COALESCE(m."name", ''), COALESCE(m."phone", ''),
+			       COALESCE(m."mobile", ''), COALESCE(m."email", ''), COALESCE(m."address", ''),
+			       COALESCE(m."content", ''), COALESCE(m."created_at", ''), COALESCE(m."state", 0),
+			       COALESCE(m."content_id", 0), COALESCE(m."ip", ''), COALESCE(m."extra_data", '{}'),
+			       COALESCE(m."notification_status", ''), COALESCE(m."notification_error", ''),
+			       COALESCE(m."notified_at", '')
+			FROM "gocms_message" m
+			LEFT JOIN "`+db.FeedbackClassTable+`" c ON c."id" = m."class_id"
+			WHERE m."id" = ?`, id).Scan(
+			&item.ID, &item.ClassID, &item.ClassName, &item.Title, &item.Name, &item.Phone,
+			&item.Mobile, &item.Email, &item.Address, &item.Content, &item.CreatedAt, &item.State,
+			&item.ContentID, &item.IP, &extraJSON, &item.NotificationStatus, &item.NotificationError,
+			&item.NotifiedAt,
+		)
+		if err == sql.ErrNoRows {
+			http.Error(response, "not found", http.StatusNotFound)
+			return
+		}
+		if err != nil {
+			http.Error(response, "database error", http.StatusInternalServerError)
+			return
+		}
+		item.CreatedAt = timestamps.Local(item.CreatedAt)
+		item.NotifiedAt = timestamps.Local(item.NotifiedAt)
+		_ = json.Unmarshal([]byte(extraJSON), &item.ExtraData)
+		if item.ExtraData == nil {
+			item.ExtraData = make(map[string]any)
+		}
+		writeJSON(response, http.StatusOK, item)
+
 	case http.MethodPatch:
 		var payload struct {
 			State int64 `json:"state"`

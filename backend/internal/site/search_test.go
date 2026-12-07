@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -152,5 +153,79 @@ func TestSearchRanksByRelevance(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("search order = %v, want %v", got, want)
 		}
+	}
+}
+
+func TestPublicSearchAndContentListOmitHeavyFields(t *testing.T) {
+	server, database, _ := newCategoryTestServer(t)
+	ctx := context.Background()
+
+	largeBody := "<p>" + strings.Repeat("heavy-html-body-", 1500) + "</p>"
+	if _, err := database.ExecContext(ctx, `
+		INSERT INTO "gocms_content" ("id", "site_id", "category_id", "route_key", "title", "summary", "body", "seo_title", "description", "extra_data", "visible")
+		VALUES (10, 1, 0, 'heavy-item', '蒸汽疏水阀', '中文摘要', ?, 'SEO 标题', 'SEO 描述', '{"spec":"DN50"}', 1)`, largeBody); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.ExecContext(ctx, `
+		INSERT INTO "gocms_content_translation" ("content_id", "lang", "title", "summary", "body", "seo_title", "description", "publish_status")
+		VALUES
+			(10, 'en', 'Steam Trap', 'English summary', ?, 'EN SEO', 'EN Desc', 'published'),
+			(10, 'fr', 'Purgeur vapeur', 'Résumé français', ?, 'FR SEO', 'FR Desc', 'published')`, largeBody, largeBody); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, endpoint := range []string{"/api/search?q=Steam&lang=en", "/api/content?lang=en&page=1&page_size=10"} {
+		req := httptest.NewRequest(http.MethodGet, endpoint, nil)
+		res := httptest.NewRecorder()
+		server.Handler().ServeHTTP(res, req)
+		if res.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d %s", endpoint, res.Code, res.Body.String())
+		}
+		var payload struct {
+			Total int `json:"total"`
+			Items []struct {
+				ID           int64          `json:"id"`
+				Title        string         `json:"title"`
+				Summary      string         `json:"summary"`
+				Content      string         `json:"content"`
+				SEOTitle     string         `json:"seo_title"`
+				Description  string         `json:"description"`
+				ExtraData    map[string]any `json:"extra_data"`
+				Translations map[string]any `json:"translations"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(res.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("decode %s: %v", endpoint, err)
+		}
+		if payload.Total != 1 || len(payload.Items) != 1 {
+			t.Fatalf("%s total=%d len=%d, want 1", endpoint, payload.Total, len(payload.Items))
+		}
+		item := payload.Items[0]
+		if item.Title != "Steam Trap" || item.Summary != "English summary" {
+			t.Fatalf("%s localized fields = %+v", endpoint, item)
+		}
+		if item.Content != "" || item.SEOTitle != "" || item.Description != "" || len(item.ExtraData) != 0 || len(item.Translations) != 0 {
+			t.Fatalf("%s leaked heavy fields: contentLen=%d seo=%q desc=%q extra=%v translations=%v",
+				endpoint, len(item.Content), item.SEOTitle, item.Description, item.ExtraData, item.Translations)
+		}
+	}
+
+	// Single-item public detail endpoint keeps full body and extra_data.
+	detailReq := httptest.NewRequest(http.MethodGet, "/api/content/10?lang=en", nil)
+	detailRes := httptest.NewRecorder()
+	server.Handler().ServeHTTP(detailRes, detailReq)
+	if detailRes.Code != http.StatusOK {
+		t.Fatalf("GET /api/content/10 = %d %s", detailRes.Code, detailRes.Body.String())
+	}
+	var detail struct {
+		Title   string         `json:"title"`
+		Content string         `json:"content"`
+		Extra   map[string]any `json:"extra_data"`
+	}
+	if err := json.Unmarshal(detailRes.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Title != "Steam Trap" || detail.Content != largeBody || detail.Extra["spec"] != "DN50" {
+		t.Fatalf("detail missing full fields: title=%q contentLen=%d extra=%v", detail.Title, len(detail.Content), detail.Extra)
 	}
 }

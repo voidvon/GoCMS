@@ -11,7 +11,7 @@ export type Address = { phone: string; street: string; city: string; state: stri
 export type OrderInput = { pricing_revision?: number; language: string; items: CartLine[]; email: string; customer_name: string; address: Address; expected_amount: number; currency: string }
 export type Attempt = { id: string; account_id: number; status: string; payment_url?: string }
 export type Shipment = { id: string; method: string; carrier: string; tracking_number: string; tracking_url: string; shipped_at: string; note: string; items: {line_number: number; quantity: number}[] }
-export type Order = { source: "checkout" | "admin"; payment_account_id: number; shipments: Shipment[]; id: string; buyer_id: number; items: OrderLine[]; amount: number; quantity: number; currency: string; status: string; fulfillment_status: string; customer_name: string; email: string; address: Address; created_at: string; attempts?: Attempt[]; refunds?: { id: string; status: string }[] }
+export type Order = { source: "checkout" | "admin"; payment_account_id: number; shipments: Shipment[]; id: string; buyer_id: number; items: OrderLine[]; item_count?: number; amount: number; quantity: number; currency: string; status: string; fulfillment_status: string; customer_name: string; email: string; address: Address; created_at: string; attempts?: Attempt[]; refunds?: { id: string; status: string }[] }
 export class APIError extends LocalizedError {
   status: number
   code: string

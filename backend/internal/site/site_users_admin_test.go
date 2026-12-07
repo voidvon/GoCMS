@@ -1010,3 +1010,68 @@ func TestSiteUserResetPassword(t *testing.T) {
 		t.Fatalf("expected 1 audit event, got %d", eventCount)
 	}
 }
+
+func TestAdminMemberGroupMembersPagination(t *testing.T) {
+	s, database, root := newCategoryTestServer(t)
+
+	resG, err := database.Exec(`INSERT INTO gocms_user_group(site_id, name, slug) VALUES(1, 'Paged Group', 'paged-group')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groupID, err := resG.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 5; i++ {
+		resU, err := database.Exec(
+			`INSERT INTO gocms_user(site_id, username, email, display_name, password_hash) VALUES(1, ?, ?, ?, 'unused')`,
+			fmt.Sprintf("member_%d", i),
+			fmt.Sprintf("m%d@example.com", i),
+			fmt.Sprintf("Member %d", i),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uid, err := resU.LastInsertId()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Exec(
+			`INSERT INTO gocms_user_group_member(user_id, group_id, status) VALUES(?, ?, 'active')`,
+			uid, groupID,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	type memberPage struct {
+		Items    []map[string]any `json:"items"`
+		Total    int              `json:"total"`
+		Page     int              `json:"page"`
+		PageSize int              `json:"page_size"`
+	}
+
+	w1 := categoryRequest(t, s, root, "GET", fmt.Sprintf("/api/admin/member-groups?group_id=%d&page=1&page_size=2", groupID), "")
+	if w1.Code != http.StatusOK {
+		t.Fatalf("page 1: %d %s", w1.Code, w1.Body.String())
+	}
+	var p1 memberPage
+	if err := json.Unmarshal(w1.Body.Bytes(), &p1); err != nil {
+		t.Fatal(err)
+	}
+	if p1.Total != 5 || p1.Page != 1 || p1.PageSize != 2 || len(p1.Items) != 2 {
+		t.Fatalf("unexpected page 1: %+v", p1)
+	}
+
+	w3 := categoryRequest(t, s, root, "GET", fmt.Sprintf("/api/admin/member-groups?group_id=%d&page=3&page_size=2", groupID), "")
+	if w3.Code != http.StatusOK {
+		t.Fatalf("page 3: %d %s", w3.Code, w3.Body.String())
+	}
+	var p3 memberPage
+	if err := json.Unmarshal(w3.Body.Bytes(), &p3); err != nil {
+		t.Fatal(err)
+	}
+	if p3.Total != 5 || p3.Page != 3 || p3.PageSize != 2 || len(p3.Items) != 1 {
+		t.Fatalf("unexpected page 3: %+v", p3)
+	}
+}
