@@ -194,8 +194,13 @@ func (s *Server) adminLogin(response http.ResponseWriter, request *http.Request)
 			writeJSON(response, http.StatusBadRequest, map[string]string{"error": "管理员密码长度需在 8 到 256 位之间"})
 			return
 		}
-		hash, err := auth.HashPassword(credentials.Password)
+		hash, err := auth.HashPasswordContext(request.Context(), credentials.Password)
 		if err != nil {
+			if errors.Is(err, auth.ErrBusy) {
+				response.Header().Set("Retry-After", "3")
+				writeJSON(response, http.StatusServiceUnavailable, map[string]string{"error": "登录验证繁忙，请稍后重试"})
+				return
+			}
 			http.Error(response, "password hashing error", http.StatusInternalServerError)
 			return
 		}
@@ -251,10 +256,25 @@ func (s *Server) adminLogin(response http.ResponseWriter, request *http.Request)
 	}
 	var user AdminUser
 	var storedPassword string
-	if err := s.database.QueryRowContext(request.Context(), `
+	scanErr := s.readDB().QueryRowContext(request.Context(), `
 		SELECT "id", COALESCE("username", ''), COALESCE("flags", ''), COALESCE("password_hash", '')
 		FROM "gocms_admin_user" WHERE "username" = ?`, credentials.Username).
-		Scan(&user.ID, &user.Username, &user.Flags, &storedPassword); err != nil || !auth.ComparePassword(credentials.Password, storedPassword) {
+		Scan(&user.ID, &user.Username, &user.Flags, &storedPassword)
+	var passwordMatched bool
+	if scanErr == nil {
+		var cmpErr error
+		passwordMatched, cmpErr = auth.ComparePasswordContext(request.Context(), credentials.Password, storedPassword)
+		if cmpErr != nil {
+			if errors.Is(cmpErr, auth.ErrBusy) {
+				response.Header().Set("Retry-After", "3")
+				writeJSON(response, http.StatusServiceUnavailable, map[string]string{"error": "登录验证繁忙，请稍后重试"})
+				return
+			}
+			http.Error(response, "login temporarily unavailable", http.StatusServiceUnavailable)
+			return
+		}
+	}
+	if scanErr != nil || !passwordMatched {
 		_, _ = s.database.ExecContext(request.Context(), `INSERT INTO gocms_admin_login (username, success, ip) VALUES (?, 0, ?)`, credentials.Username, clientIP(request))
 		writeJSON(response, http.StatusUnauthorized, map[string]string{"error": "用户名或密码不正确"})
 		return
@@ -328,7 +348,7 @@ func (s *Server) adminStats(response http.ResponseWriter, request *http.Request)
 		{&stats.PendingMessages, `SELECT COUNT(*) FROM "gocms_message" WHERE "site_id" = ? AND COALESCE("state", 0) = 0`},
 	}
 	for _, item := range queries {
-		if err := s.database.QueryRowContext(request.Context(), item.query, siteID).Scan(item.destination); err != nil {
+		if err := s.readDB().QueryRowContext(request.Context(), item.query, siteID).Scan(item.destination); err != nil {
 			http.Error(response, "database error", http.StatusInternalServerError)
 			return
 		}
@@ -992,7 +1012,7 @@ func (s *Server) adminSessionUser(request *http.Request) (*AdminUser, error) {
 		return nil, nil
 	}
 	var username string
-	err = s.database.QueryRowContext(request.Context(), `
+	err = s.readDB().QueryRowContext(request.Context(), `
 		SELECT "username" FROM "gocms_admin_session"
 		WHERE "token" = ? AND "expires_at" > ? AND "absolute_expires_at" > ?`, cookie.Value, time.Now().Unix(), time.Now().Unix()).
 		Scan(&username)
@@ -1050,6 +1070,9 @@ func (s *Server) requireAdmin(response http.ResponseWriter, request *http.Reques
 }
 
 func (s *Server) requireAdminUser(response http.ResponseWriter, request *http.Request) (*AdminUser, bool) {
+	if u, ok := request.Context().Value(contentScopeKey{}).(*AdminUser); ok && u != nil {
+		return u, true
+	}
 	user, ok, _ := s.authenticateRequest(request)
 	if !ok || user == nil {
 		writeJSON(response, http.StatusUnauthorized, map[string]string{"error": "未登录或账号已停用"})
@@ -1059,6 +1082,9 @@ func (s *Server) requireAdminUser(response http.ResponseWriter, request *http.Re
 }
 
 func (s *Server) adminUsername(request *http.Request) (string, bool) {
+	if u, ok := request.Context().Value(contentScopeKey{}).(*AdminUser); ok && u != nil {
+		return u.Username, true
+	}
 	user, ok, _ := s.authenticateRequest(request)
 	if !ok || user == nil {
 		return "", false

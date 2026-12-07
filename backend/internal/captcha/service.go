@@ -1,17 +1,30 @@
 package captcha
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wenlng/go-captcha-assets/resources/imagesv2"
 	"github.com/wenlng/go-captcha-assets/resources/tiles"
 	"github.com/wenlng/go-captcha/v2/slide"
 )
+
+const (
+	captchaMaxQueue     = 64
+	captchaMaxCacheSize = 10000
+	captchaAcquireWait  = 5 * time.Second
+)
+
+// ErrBusy reports that slide captcha synthesis concurrency or active token
+// capacity is saturated.
+var ErrBusy = errors.New("captcha generator busy")
 
 // SlideData represents the payload returned to the client to render the slider puzzle.
 type SlideData struct {
@@ -33,6 +46,10 @@ type cacheItem struct {
 // Service manages slide captcha generation, coordinate validation, and token consumption.
 type Service struct {
 	captcha   slide.Captcha
+	sem       chan struct{}
+	waiting   atomic.Int32
+	maxWait   int32
+	maxCache  int
 	mu        sync.RWMutex
 	cache     map[string]*cacheItem
 	expireDur time.Duration
@@ -67,8 +84,12 @@ func NewService() (*Service, error) {
 		slide.WithBackgrounds(imgs),
 	)
 
+	workers := max(2, min(8, runtime.NumCPU()))
 	svc := &Service{
 		captcha:   builder.Make(),
+		sem:       make(chan struct{}, workers),
+		maxWait:   captchaMaxQueue,
+		maxCache:  captchaMaxCacheSize,
 		cache:     make(map[string]*cacheItem),
 		expireDur: 5 * time.Minute,
 		stopCh:    make(chan struct{}),
@@ -122,6 +143,46 @@ func randomHex(bytesLen int) string {
 
 // GenerateSlide generates a new slider puzzle challenge and records its block coordinates.
 func (s *Service) GenerateSlide() (*SlideData, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), captchaAcquireWait)
+	defer cancel()
+	return s.GenerateSlideContext(ctx)
+}
+
+func (s *Service) acquireSlot(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	select {
+	case s.sem <- struct{}{}:
+		return func() { <-s.sem }, nil
+	default:
+	}
+	if s.waiting.Add(1) > s.maxWait {
+		s.waiting.Add(-1)
+		return nil, ErrBusy
+	}
+	select {
+	case s.sem <- struct{}{}:
+		s.waiting.Add(-1)
+		return func() { <-s.sem }, nil
+	case <-ctx.Done():
+		s.waiting.Add(-1)
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, ErrBusy
+		}
+		return nil, ctx.Err()
+	}
+}
+
+// GenerateSlideContext generates a new slider puzzle challenge with bounded
+// image-synthesis concurrency and active challenge cache size limits.
+func (s *Service) GenerateSlideContext(ctx context.Context) (*SlideData, error) {
+	release, err := s.acquireSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	captData, err := s.captcha.Generate()
 	if err != nil {
 		return nil, fmt.Errorf("generate captcha: %w", err)
@@ -143,11 +204,23 @@ func (s *Service) GenerateSlide() (*SlideData, error) {
 	}
 
 	key := "capt_" + randomHex(16)
+	now := time.Now()
 
 	s.mu.Lock()
+	if s.maxCache > 0 && len(s.cache) >= s.maxCache {
+		for k, item := range s.cache {
+			if now.Sub(item.createdAt) > s.expireDur {
+				delete(s.cache, k)
+			}
+		}
+		if len(s.cache) >= s.maxCache {
+			s.mu.Unlock()
+			return nil, ErrBusy
+		}
+	}
 	s.cache[key] = &cacheItem{
 		block:     blockData,
-		createdAt: time.Now(),
+		createdAt: now,
 		verified:  false,
 	}
 	s.mu.Unlock()

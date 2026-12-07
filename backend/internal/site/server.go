@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -51,6 +52,7 @@ type Server struct {
 	paymentKeySource           string
 	paymentKeyEnvironmentError error
 	database                   *sql.DB
+	readDatabase               *sql.DB
 	siteRoot                   string
 	fileServe                  http.Handler
 	frontendRoot               string
@@ -79,6 +81,8 @@ type Server struct {
 	accessLogClear             accessLogClearJobs
 	dashboardStats             dashboardStatsCache
 	legacyPrefixes             *legacyPrefixCache
+	siteCache                  *siteLookupCache
+	contentCache               *contentQueryCache
 	// feishuClient overrides the HTTP client used for Feishu webhook pushes
 	// (tests point it at a local server); nil means the default client.
 	feishuClient *http.Client
@@ -154,6 +158,8 @@ func New(database *sql.DB, siteRoot string) (*Server, error) {
 		accessLogs:        newAccessLogConfig(),
 		accessLogDatabase: database,
 		legacyPrefixes:    newLegacyPrefixCache(),
+		siteCache:         newSiteLookupCache(),
+		contentCache:      newContentQueryCache(),
 	}
 	if err := server.configurePayments(); err != nil {
 		return nil, err
@@ -167,6 +173,69 @@ func New(database *sql.DB, siteRoot string) (*Server, error) {
 	return server, nil
 }
 
+func (s *Server) readDB() *sql.DB {
+	if s.readDatabase != nil {
+		return s.readDatabase
+	}
+	return s.database
+}
+
+func (s *Server) memberService() member.Service {
+	return member.Service{DB: s.database, ReadDB: s.readDatabase}
+}
+
+// StartReadPool opens a concurrent read-only SQLite connection pool when the
+// business database is backed by an on-disk WAL file.
+func (s *Server) StartReadPool(ctx context.Context) error {
+	if s.database == nil {
+		return nil
+	}
+	reader, err := db.OpenReader(ctx, s.database, 0)
+	if err != nil {
+		return err
+	}
+	if reader == nil {
+		return nil
+	}
+	s.readDatabase = reader
+	if s.security != nil {
+		s.security.SetReadDB(reader)
+	}
+	if s.commerce != nil {
+		s.commerce.ReadDB = reader
+	}
+	if s.publication != nil {
+		s.publication.mu.Lock()
+		s.publication.publisher.DB = reader
+		s.publication.mu.Unlock()
+	}
+	s.sitePubMu.Lock()
+	s.sitePublications = nil
+	s.sitePubMu.Unlock()
+	return nil
+}
+
+// CloseReadPool closes the dedicated read-only connection pool if opened.
+func (s *Server) CloseReadPool() error {
+	if s.readDatabase == nil {
+		return nil
+	}
+	reader := s.readDatabase
+	s.readDatabase = nil
+	if s.security != nil {
+		s.security.SetReadDB(nil)
+	}
+	if s.commerce != nil {
+		s.commerce.ReadDB = nil
+	}
+	if s.publication != nil {
+		s.publication.mu.Lock()
+		s.publication.publisher.DB = s.database
+		s.publication.mu.Unlock()
+	}
+	return reader.Close()
+}
+
 func (s *Server) Handler() http.Handler {
 	handler := s.accessLogMiddleware(http.HandlerFunc(s.serveHTTP))
 	if s.security != nil {
@@ -176,6 +245,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) serveHTTP(response http.ResponseWriter, request *http.Request) {
+	request = request.WithContext(withRequestSiteMemo(request.Context()))
 	if strings.HasPrefix(request.URL.Path, mediaFilePrefix) {
 		s.serveMediaFile(response, request)
 		return
@@ -535,7 +605,7 @@ func (s *Server) health(response http.ResponseWriter, request *http.Request) {
 		return
 	}
 	var contentCount int64
-	if err := s.database.QueryRowContext(request.Context(), `SELECT COUNT(*) FROM "gocms_content" WHERE "site_id" = ?`, siteID).Scan(&contentCount); err != nil {
+	if err := s.readDB().QueryRowContext(request.Context(), `SELECT COUNT(*) FROM "gocms_content" WHERE "site_id" = ?`, siteID).Scan(&contentCount); err != nil {
 		http.Error(response, "database error", http.StatusInternalServerError)
 		return
 	}
@@ -555,16 +625,27 @@ func (s *Server) searchJSON(response http.ResponseWriter, request *http.Request)
 
 	query := strings.TrimSpace(request.URL.Query().Get("q"))
 	lang := strings.TrimSpace(request.URL.Query().Get("lang"))
-	result, err := s.queryContent(request.Context(), siteID, query, 0, false, lang, positiveInt(request.URL.Query().Get("page"), 1), positiveInt(request.URL.Query().Get("page_size"), 20), true)
+	page := positiveInt(request.URL.Query().Get("page"), 1)
+	pageSize := min(positiveInt(request.URL.Query().Get("page_size"), 20), maxPublicContentPageSize)
+	ctx := request.Context()
+
+	err := s.serveCachedPublicJSON(response, ctx, siteID, "search", lang, query, page, pageSize, func() (ContentPage, error) {
+		result, qErr := s.queryContent(ctx, siteID, query, 0, false, lang, page, pageSize, true)
+		if qErr != nil {
+			return ContentPage{}, qErr
+		}
+		if uErr := s.populateContentURLs(ctx, &result); uErr != nil {
+			return ContentPage{}, errContentRoute
+		}
+		return result, nil
+	})
 	if err != nil {
+		if errors.Is(err, errContentRoute) {
+			http.Error(response, "content route error", http.StatusInternalServerError)
+			return
+		}
 		http.Error(response, "database error", http.StatusInternalServerError)
-		return
 	}
-	if err := s.populateContentURLs(request.Context(), &result); err != nil {
-		http.Error(response, "content route error", http.StatusInternalServerError)
-		return
-	}
-	writeJSON(response, http.StatusOK, result)
 }
 
 func (s *Server) messages(response http.ResponseWriter, request *http.Request) {
@@ -606,14 +687,14 @@ func (s *Server) staticFile(response http.ResponseWriter, request *http.Request)
 			http.Error(response, err.Error(), http.StatusForbidden)
 			return
 		}
-		matched, err := db.GetSiteByID(request.Context(), s.database, siteID)
+		matched, err := s.lookupSiteByID(request.Context(), siteID)
 		if err != nil || matched == nil {
 			http.NotFound(response, request)
 			return
 		}
 		// Host resolution carries the standalone language's configured output
 		// directory. Reloading only by site ID would discard that directory.
-		if hostSite, hostErr := db.GetSiteByHost(request.Context(), s.database, requestHost(request)); hostErr == nil && hostSite != nil && hostSite.ID == siteID {
+		if hostSite, hostErr := s.lookupSiteByHost(request.Context(), requestHost(request)); hostErr == nil && hostSite != nil && hostSite.ID == siteID {
 			matched = hostSite
 		}
 		if matched != nil {
@@ -766,7 +847,7 @@ func (s *Server) checkAliasRedirect(response http.ResponseWriter, request *http.
 		return false
 	}
 	reqHost := requestHost(request)
-	matched, err := db.GetSiteByHost(request.Context(), s.database, reqHost)
+	matched, err := s.lookupSiteByHost(request.Context(), reqHost)
 	if err != nil || matched == nil {
 		return false
 	}

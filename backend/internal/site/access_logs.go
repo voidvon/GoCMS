@@ -259,9 +259,9 @@ func (s *Server) accessLogSite(ctx context.Context, requestDomain string) (int64
 		}
 	}
 
-	site, err := db.GetSiteByHost(ctx, s.database, host)
+	site, err := db.GetSiteByHost(ctx, s.readDB(), host)
 	if errors.Is(err, sql.ErrNoRows) {
-		site, err = db.GetDefaultSite(ctx, s.database)
+		site, err = db.GetDefaultSite(ctx, s.readDB())
 	}
 	if err != nil || site == nil {
 		return 0, nil, nil
@@ -307,7 +307,7 @@ func (s *Server) accessLogRefererSiteID(ctx context.Context, host string) int64 
 	}
 
 	var siteID int64
-	site, err := db.GetSiteByHost(ctx, s.database, host)
+	site, err := db.GetSiteByHost(ctx, s.readDB(), host)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0
 	}

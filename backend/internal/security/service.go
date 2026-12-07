@@ -36,7 +36,8 @@ type attempt struct {
 }
 type Service struct {
 	database   *sql.DB
-	mu         sync.Mutex
+	readDB     *sql.DB
+	mu         sync.RWMutex
 	loaded     time.Time
 	state      *state
 	attempts   map[string]attempt
@@ -73,24 +74,46 @@ func New(database *sql.DB, controllers ...NginxController) (*Service, error) {
 }
 func (s *Service) Invalidate() { s.mu.Lock(); s.loaded = time.Time{}; s.mu.Unlock() }
 
+func (s *Service) SetReadDB(ro *sql.DB) {
+	s.mu.Lock()
+	s.readDB = ro
+	s.mu.Unlock()
+}
+
+func (s *Service) reader() *sql.DB {
+	if s.readDB != nil {
+		return s.readDB
+	}
+	return s.database
+}
+
 func (s *Service) current(ctx context.Context) (*state, error) {
+	s.mu.RLock()
+	if s.state != nil && time.Since(s.loaded) < 2*time.Second {
+		v := s.state
+		s.mu.RUnlock()
+		return v, nil
+	}
+	s.mu.RUnlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state != nil && time.Since(s.loaded) < 2*time.Second {
 		return s.state, nil
 	}
+	store := s.reader()
 	v := &state{policies: map[int64]Policy{}, hosts: map[string]int64{}, networks: map[networkScope]map[netip.Prefix]string{}}
 	var err error
-	v.platform, err = LoadPlatform(ctx, s.database)
+	v.platform, err = LoadPlatform(ctx, store)
 	if err != nil {
 		return nil, err
 	}
-	sites, err := db.ListSites(ctx, s.database)
+	sites, err := db.ListSites(ctx, store)
 	if err != nil {
 		return nil, err
 	}
 	var hasLanguages int
-	if err := s.database.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='gocms_language'`).Scan(&hasLanguages); err != nil {
+	if err := store.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='gocms_language'`).Scan(&hasLanguages); err != nil {
 		return nil, err
 	}
 	for _, site := range sites {
@@ -100,7 +123,7 @@ func (s *Service) current(ctx context.Context) (*state, error) {
 		if site.IsDefault {
 			v.defaultSite = site.ID
 		}
-		p, err := LoadPolicy(ctx, s.database, site.ID)
+		p, err := LoadPolicy(ctx, store, site.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -113,7 +136,7 @@ func (s *Service) current(ctx context.Context) (*state, error) {
 			}
 		}
 		if hasLanguages > 0 {
-			rows, err := s.database.QueryContext(ctx, `SELECT domain FROM gocms_language WHERE site_id=? AND is_enabled=1 AND site_mode='standalone' AND domain<>''`, site.ID)
+			rows, err := store.QueryContext(ctx, `SELECT domain FROM gocms_language WHERE site_id=? AND is_enabled=1 AND site_mode='standalone' AND domain<>''`, site.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -152,7 +175,7 @@ func (s *Service) current(ctx context.Context) (*state, error) {
 		}
 		v.snapshot.Tenants = append(v.snapshot.Tenants, t)
 	}
-	rows, err := s.database.QueryContext(ctx, `SELECT `+entryColumns+` FROM gocms_security_entry WHERE revoked_at='' AND (expires_at='' OR expires_at>?) ORDER BY site_id,kind,network`, time.Now().UTC().Format(time.RFC3339))
+	rows, err := store.QueryContext(ctx, `SELECT `+entryColumns+` FROM gocms_security_entry WHERE revoked_at='' AND (expires_at='' OR expires_at>?) ORDER BY site_id,kind,network`, time.Now().UTC().Format(time.RFC3339))
 	if err != nil {
 		return nil, err
 	}

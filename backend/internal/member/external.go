@@ -172,7 +172,11 @@ func (s Service) ConfirmExternalChange(ctx context.Context, id int64, token, pas
 		return ErrUnauthorized
 	}
 	if hash != "" {
-		if !auth.ComparePassword(password, hash) {
+		matched, cmpErr := auth.ComparePasswordContext(ctx, password, hash)
+		if cmpErr != nil {
+			return cmpErr
+		}
+		if !matched {
 			return ErrUnauthorized
 		}
 		return nil
@@ -214,7 +218,11 @@ func (s Service) UnbindProvider(ctx context.Context, id int64, provider, token, 
 	if hash == "" {
 		return ErrInvalid
 	}
-	if !auth.ComparePassword(password, hash) {
+	matched, cmpErr := auth.ComparePasswordContext(ctx, password, hash)
+	if cmpErr != nil {
+		return cmpErr
+	}
+	if !matched {
 		return ErrUnauthorized
 	}
 	// Unlink the platform identity and this account's legacy bindings together.

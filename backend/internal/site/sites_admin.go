@@ -81,9 +81,9 @@ func (s *Server) resolveSiteID(r *http.Request, user *AdminUser) (int64, error) 
 			siteID = user.SiteIDs[0]
 		} else if s.database != nil && r != nil {
 			host := requestHost(r)
-			if matched, err := db.GetSiteByHost(r.Context(), s.database, host); err == nil && matched != nil {
+			if matched, err := s.lookupSiteByHost(r.Context(), host); err == nil && matched != nil {
 				siteID = matched.ID
-			} else if def, err := db.GetDefaultSite(r.Context(), s.database); err == nil && def != nil {
+			} else if def, err := s.lookupDefaultSite(r.Context()); err == nil && def != nil {
 				siteID = def.ID
 			}
 		}
@@ -93,12 +93,12 @@ func (s *Server) resolveSiteID(r *http.Request, user *AdminUser) (int64, error) 
 	}
 
 	if s.database != nil && r != nil {
-		target, err := db.GetSiteByID(r.Context(), s.database, siteID)
+		target, err := s.lookupSiteByID(r.Context(), siteID)
 		if err != nil || target == nil {
 			if user != nil {
 				return 0, errors.New("站点不存在")
 			}
-			if def, errDef := db.GetDefaultSite(r.Context(), s.database); errDef == nil && def != nil {
+			if def, errDef := s.lookupDefaultSite(r.Context()); errDef == nil && def != nil {
 				target = def
 				siteID = def.ID
 			} else {
@@ -121,7 +121,7 @@ func (s *Server) resolveSiteID(r *http.Request, user *AdminUser) (int64, error) 
 // (for local tooling and backwards-compatible development requests).
 func (s *Server) resolvePublicSiteID(r *http.Request) (int64, error) {
 	if s.database != nil && r != nil {
-		if matched, err := db.GetSiteByHost(r.Context(), s.database, requestHost(r)); err == nil && matched != nil {
+		if matched, err := s.lookupSiteByHost(r.Context(), requestHost(r)); err == nil && matched != nil {
 			if matched.Status != "active" {
 				return 0, errors.New("站点已停用")
 			}
@@ -208,6 +208,7 @@ func (s *Server) adminSites(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
+		s.invalidateSiteCache()
 		writeJSON(w, http.StatusCreated, siteForAdmin(*created))
 		return
 	}

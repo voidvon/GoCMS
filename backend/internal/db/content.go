@@ -58,6 +58,8 @@ func EnsureContent(ctx context.Context, database *sql.DB) error {
 	for _, statement := range []string{
 		`CREATE INDEX IF NOT EXISTS idx_gocms_content_site ON "gocms_content" ("site_id", "category_id", "sort_order", "id")`,
 		`CREATE INDEX IF NOT EXISTS idx_gocms_content_site_vis ON "gocms_content" ("site_id", "visible", "id")`,
+		`CREATE INDEX IF NOT EXISTS idx_gocms_content_site_vis_sort ON "gocms_content" ("site_id", "visible", "sort_order" ASC, "id" DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_gocms_content_site_cat_vis_sort ON "gocms_content" ("site_id", "category_id", "visible", "sort_order" ASC, "id" DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_gocms_content_category ON "gocms_content" ("category_id", "sort_order", "id")`,
 		`CREATE INDEX IF NOT EXISTS idx_gocms_content_model ON "gocms_content" ("model_id", "id")`,
 		`CREATE INDEX IF NOT EXISTS idx_gocms_content_visible ON "gocms_content" ("visible", "id")`,

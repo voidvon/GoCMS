@@ -21,7 +21,7 @@ func (s *Server) resourceRoots(ctx context.Context, siteID int64, requestPath st
 	themeRoot, _ := s.themePaths()
 	var themeID string
 	if s.database != nil {
-		if targetSite, err := db.GetSiteByID(ctx, s.database, siteID); err == nil && targetSite != nil {
+		if targetSite, err := s.lookupSiteByID(ctx, siteID); err == nil && targetSite != nil {
 			themeID = targetSite.ThemeID
 		}
 	}
@@ -255,7 +255,7 @@ func (s *Server) assetMinifyEnabled(ctx context.Context, siteID int64) bool {
 	if s.database == nil {
 		return true
 	}
-	value, err := db.LoadSiteSetting(ctx, s.database, siteID, "asset_minify")
+	value, err := db.LoadSiteSetting(ctx, s.readDB(), siteID, "asset_minify")
 	if err != nil {
 		return true
 	}

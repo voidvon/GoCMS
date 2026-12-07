@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,6 +15,8 @@ import (
 	"gocms/internal/routing"
 	"gocms/internal/translation"
 )
+
+var errContentRoute = errors.New("content route error")
 
 // Content is the runtime content model. Historical source rows are imported
 // into this shape once and are never read by the runtime afterward.
@@ -124,12 +127,34 @@ func (s *Server) adminContent(response http.ResponseWriter, request *http.Reques
 }
 
 func (s *Server) populateContentURLs(ctx context.Context, page *ContentPage) error {
-	for index := range page.Items {
-		url, err := s.contentDetailURL(ctx, page.Items[index].Category, page.Items[index].RouteKey, page.Items[index].ID)
-		if err != nil {
-			return err
+	if len(page.Items) == 0 {
+		return nil
+	}
+	catIDs := make([]int64, 0, len(page.Items))
+	for i := range page.Items {
+		if page.Items[i].Category > 0 {
+			catIDs = append(catIDs, page.Items[i].Category)
 		}
-		page.Items[index].URL = url
+	}
+	routes, err := s.batchCategoryDetailRoutes(ctx, catIDs)
+	if err != nil {
+		return err
+	}
+	defaultDir, err := routing.NormalizeDirectory(routing.DefaultDetailPath)
+	if err != nil {
+		return err
+	}
+	defaultRoute := categoryDetailRoute{directory: defaultDir, pattern: routing.DefaultDetailPattern}
+
+	for index := range page.Items {
+		item := &page.Items[index]
+		route := defaultRoute
+		if item.Category > 0 {
+			if r, ok := routes[item.Category]; ok {
+				route = r
+			}
+		}
+		page.Items[index].URL = routing.DetailURL(route.directory, routing.DetailFilename(route.pattern, item.RouteKey, item.ID))
 	}
 	return nil
 }
@@ -530,52 +555,223 @@ func normalizeContentDate(value string) string {
 	return value
 }
 
+const publicContentColumns = `"id", COALESCE("route_key", ''), COALESCE("category_id", 0), COALESCE("title", ''),
+	COALESCE("code", ''), COALESCE("summary", ''), COALESCE("body", ''), COALESCE("cover_image", ''),
+	COALESCE("published_at", ''), COALESCE("source", ''), COALESCE("seo_title", ''), COALESCE("description", ''),
+	COALESCE("sort_order", 0), COALESCE("featured", 0), COALESCE("visible", 0),
+	COALESCE("model_id", 1), COALESCE("extra_data", '{}')`
+
 func (s *Server) queryContent(ctx context.Context, siteID int64, query string, categoryID int64, includeChildren bool, lang string, page, pageSize int, visibleOnly bool) (ContentPage, error) {
 	defaultLang, fallbackLang := s.getDefaultAndFallbackLang(ctx, siteID)
 	if lang == "" {
 		lang = defaultLang
 	}
 
-	visibility := contentVisibilityAll
+	var items []Content
+	var total int64
 	if visibleOnly {
-		visibility = contentVisibilityPublic
-	}
-	rows, total, err := s.queryContentRows(ctx, siteID, query, categoryID, includeChildren, lang, page, pageSize, visibility, true, `
-		"id", COALESCE("route_key", ''), COALESCE("category_id", 0), COALESCE("title", ''),
-		       COALESCE("code", ''), COALESCE("summary", ''), COALESCE("body", ''), COALESCE("cover_image", ''),
-		       COALESCE("published_at", ''), COALESCE("source", ''), COALESCE("seo_title", ''), COALESCE("description", ''),
-		       COALESCE("sort_order", 0), COALESCE("featured", 0), COALESCE("visible", 0),
-		       COALESCE("model_id", 1), COALESCE("extra_data", '{}')`)
-	if err != nil {
-		return ContentPage{}, err
-	}
-	defer rows.Close()
-	items := make([]Content, 0, pageSize)
-	for rows.Next() {
-		item, err := scanContent(rows)
+		var err error
+		items, total, err = s.queryPublicContentMaterialized(ctx, siteID, query, categoryID, includeChildren, lang, page, pageSize)
 		if err != nil {
 			return ContentPage{}, err
 		}
-		items = append(items, item)
-	}
-	if err := rows.Err(); err != nil {
-		return ContentPage{}, err
-	}
-	if err := rows.Close(); err != nil {
-		return ContentPage{}, err
+	} else {
+		rows, count, err := s.queryContentRows(ctx, siteID, query, categoryID, includeChildren, lang, page, pageSize, contentVisibilityAll, true, publicContentColumns)
+		if err != nil {
+			return ContentPage{}, err
+		}
+		defer rows.Close()
+		total = count
+		items = make([]Content, 0, pageSize)
+		for rows.Next() {
+			item, err := scanContent(rows)
+			if err != nil {
+				return ContentPage{}, err
+			}
+			items = append(items, item)
+		}
+		if err := rows.Err(); err != nil {
+			return ContentPage{}, err
+		}
+		if err := rows.Close(); err != nil {
+			return ContentPage{}, err
+		}
 	}
 
 	if len(items) > 0 {
 		ids := make([]int64, len(items))
+		modelIDs := make([]int64, 0, 4)
+		seenModels := make(map[int64]bool, 4)
 		for i := range items {
 			ids[i] = items[i].ID
+			mid := items[i].ModelID
+			if !seenModels[mid] {
+				seenModels[mid] = true
+				modelIDs = append(modelIDs, mid)
+			}
 		}
 		allTrans, _ := s.loadContentTranslationsForIDs(ctx, ids)
+		fieldsByModel := s.batchTranslatableFields(ctx, modelIDs)
 		for i := range items {
-			s.applyContentTranslation(ctx, &items[i], allTrans[items[i].ID], lang, defaultLang, fallbackLang)
+			s.applyContentTranslationWithFields(&items[i], allTrans[items[i].ID], lang, defaultLang, fallbackLang, fieldsByModel[items[i].ModelID])
 		}
 	}
 	return ContentPage{Query: query, Page: page, PageSize: pageSize, Total: total, Items: items}, nil
+}
+
+// queryPublicContentMaterialized executes a single-pass ID + window-count scan
+// (avoiding duplicate LIKE scans and avoiding sorting large body columns) and
+// then materializes only the page's matched rows by primary key.
+func (s *Server) queryPublicContentMaterialized(ctx context.Context, siteID int64, query string, categoryID int64, includeChildren bool, lang string, page, pageSize int) ([]Content, int64, error) {
+	where := `c."visible" = 1` + contentScopeSQL(ctx)
+	var filterArgs []any
+	if siteID > 0 {
+		where += ` AND c."site_id" = ?`
+		filterArgs = append(filterArgs, siteID)
+	}
+	if categoryID > 0 {
+		if includeChildren {
+			where += ` AND c."category_id" IN (
+				WITH RECURSIVE "subtree"("id") AS (
+					SELECT "id" FROM "gocms_category" WHERE "id" = ?
+					UNION
+					SELECT sub."id" FROM "gocms_category" sub JOIN "subtree" st ON sub."parent_id" = st."id"
+				)
+				SELECT "id" FROM "subtree")`
+			filterArgs = append(filterArgs, categoryID)
+		} else {
+			where += ` AND c."category_id" = ?`
+			filterArgs = append(filterArgs, categoryID)
+		}
+	}
+
+	offset := (page - 1) * pageSize
+	var ids []int64
+	var total int64
+
+	if query == "" {
+		if err := s.readDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM "gocms_content" c WHERE `+where, filterArgs...).Scan(&total); err != nil {
+			return nil, 0, err
+		}
+		if total == 0 || int64(offset) >= total {
+			return []Content{}, total, nil
+		}
+		pageArgs := make([]any, 0, len(filterArgs)+2)
+		pageArgs = append(pageArgs, filterArgs...)
+		pageArgs = append(pageArgs, pageSize, offset)
+		rows, err := s.readDB().QueryContext(ctx, `SELECT c."id" FROM "gocms_content" c WHERE `+where+` ORDER BY c."sort_order" ASC, c."id" DESC LIMIT ? OFFSET ?`, pageArgs...)
+		if err != nil {
+			return nil, 0, err
+		}
+		ids = make([]int64, 0, pageSize)
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, 0, err
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		rows.Close()
+	} else {
+		pattern := "%" + query + "%"
+		searchWhere := where + ` AND (c."title" LIKE ? OR c."summary" LIKE ? OR c."body" LIKE ? OR c."code" LIKE ?` +
+			` OR tr."title" LIKE ? OR tr."summary" LIKE ? OR tr."body" LIKE ?)`
+		titleExpr := `COALESCE(NULLIF(tr."title", ''), c."title")`
+		summaryExpr := `COALESCE(NULLIF(tr."summary", ''), c."summary")`
+		orderBy := `CASE` +
+			` WHEN LOWER(` + titleExpr + `) = LOWER(?) THEN 60` +
+			` WHEN LOWER(` + titleExpr + `) LIKE LOWER(?) THEN 50` +
+			` WHEN LOWER(` + titleExpr + `) LIKE LOWER(?) THEN 40` +
+			` WHEN LOWER(c."code") LIKE LOWER(?) THEN 30` +
+			` WHEN LOWER(` + summaryExpr + `) LIKE LOWER(?) THEN 20` +
+			` ELSE 10 END DESC,` +
+			` INSTR(LOWER(` + titleExpr + `), LOWER(?)) ASC, c."sort_order" ASC, c."id" DESC`
+
+		args := make([]any, 0, 1+len(filterArgs)+7+6+2)
+		args = append(args, lang)
+		args = append(args, filterArgs...)
+		args = append(args, pattern, pattern, pattern, pattern, pattern, pattern, pattern)
+		args = append(args, query, query+"%", pattern, pattern, pattern, query)
+		args = append(args, pageSize, offset)
+
+		stmt := `SELECT c."id", COUNT(*) OVER() FROM "gocms_content" c` +
+			` LEFT JOIN "` + db.ContentTranslationTable + `" tr ON tr."content_id" = c."id" AND tr."lang" = ?` +
+			` WHERE ` + searchWhere + ` ORDER BY ` + orderBy + ` LIMIT ? OFFSET ?`
+		rows, err := s.readDB().QueryContext(ctx, stmt, args...)
+		if err != nil {
+			return nil, 0, err
+		}
+		ids = make([]int64, 0, pageSize)
+		for rows.Next() {
+			var id, winTotal int64
+			if err := rows.Scan(&id, &winTotal); err != nil {
+				rows.Close()
+				return nil, 0, err
+			}
+			ids = append(ids, id)
+			total = winTotal
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		rows.Close()
+
+		if len(ids) == 0 && page > 1 {
+			countArgs := make([]any, 0, 1+len(filterArgs)+7)
+			countArgs = append(countArgs, lang)
+			countArgs = append(countArgs, filterArgs...)
+			countArgs = append(countArgs, pattern, pattern, pattern, pattern, pattern, pattern, pattern)
+			countStmt := `SELECT COUNT(*) FROM "gocms_content" c` +
+				` LEFT JOIN "` + db.ContentTranslationTable + `" tr ON tr."content_id" = c."id" AND tr."lang" = ?` +
+				` WHERE ` + searchWhere
+			if err := s.readDB().QueryRowContext(ctx, countStmt, countArgs...).Scan(&total); err != nil {
+				return nil, 0, err
+			}
+			return []Content{}, total, nil
+		}
+	}
+
+	if len(ids) == 0 {
+		return []Content{}, total, nil
+	}
+
+	placeholders := make([]string, len(ids))
+	idArgs := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "?"
+		idArgs[i] = id
+	}
+	matRows, err := s.readDB().QueryContext(ctx, `SELECT `+publicContentColumns+` FROM "gocms_content" WHERE "id" IN (`+strings.Join(placeholders, ",")+`)`, idArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer matRows.Close()
+
+	byID := make(map[int64]Content, len(ids))
+	for matRows.Next() {
+		item, err := scanContent(matRows)
+		if err != nil {
+			return nil, 0, err
+		}
+		byID[item.ID] = item
+	}
+	if err := matRows.Err(); err != nil {
+		return nil, 0, err
+	}
+
+	ordered := make([]Content, 0, len(ids))
+	for _, id := range ids {
+		if item, ok := byID[id]; ok {
+			ordered = append(ordered, item)
+		}
+	}
+	return ordered, total, nil
 }
 
 // queryContentRows shares filtering, permissions and pagination between admin
@@ -622,7 +818,7 @@ func (s *Server) queryContentRows(ctx context.Context, siteID int64, query strin
 		args = append(args, pattern, pattern, pattern, pattern, lang, pattern, pattern, pattern)
 	}
 	var total int64
-	if err := s.database.QueryRowContext(ctx, `SELECT COUNT(*) FROM "gocms_content" WHERE `+where, args...).Scan(&total); err != nil {
+	if err := s.readDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM "gocms_content" WHERE `+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 
@@ -662,15 +858,19 @@ func (s *Server) queryContentRows(ctx context.Context, siteID int64, query strin
 	selectArgs = append(selectArgs, pageSize, (page-1)*pageSize)
 	statement := `SELECT ` + columns + `
 		FROM ` + from + ` WHERE ` + where + ` ORDER BY ` + orderBy + ` LIMIT ? OFFSET ?`
-	rows, err := s.database.QueryContext(ctx, statement, selectArgs...)
+	rows, err := s.readDB().QueryContext(ctx, statement, selectArgs...)
 	return rows, total, err
 }
 
 func (s *Server) applyContentTranslation(ctx context.Context, item *Content, translations map[string]ContentTranslationItem, lang, defaultLang, fallbackLang string) {
+	transFields := s.getTranslatableFieldNames(ctx, nil, item.ModelID)
+	s.applyContentTranslationWithFields(item, translations, lang, defaultLang, fallbackLang, transFields)
+}
+
+func (s *Server) applyContentTranslationWithFields(item *Content, translations map[string]ContentTranslationItem, lang, defaultLang, fallbackLang string, transFields map[string]bool) {
 	if translations == nil {
 		translations = make(map[string]ContentTranslationItem)
 	}
-	transFields := s.getTranslatableFieldNames(ctx, nil, item.ModelID)
 	if len(translations) == 0 {
 		translations[defaultLang] = ContentTranslationItem{
 			Title:         item.Title,
@@ -735,7 +935,7 @@ func scanContent(scanner contentScanner) (Content, error) {
 
 func (s *Server) readContent(ctx context.Context, id int64, lang string, visibleOnly bool) (Content, error) {
 	var siteID int64
-	if err := s.database.QueryRowContext(ctx, `SELECT "site_id" FROM "gocms_content" WHERE "id" = ?`, id).Scan(&siteID); err != nil {
+	if err := s.readDB().QueryRowContext(ctx, `SELECT "site_id" FROM "gocms_content" WHERE "id" = ?`, id).Scan(&siteID); err != nil {
 		return Content{}, err
 	}
 	defaultLang, fallbackLang := s.getDefaultAndFallbackLang(ctx, siteID)
@@ -746,7 +946,7 @@ func (s *Server) readContent(ctx context.Context, id int64, lang string, visible
 	if visibleOnly {
 		where += ` AND "visible" = 1`
 	}
-	row := s.database.QueryRowContext(ctx, `
+	row := s.readDB().QueryRowContext(ctx, `
 		SELECT "id", COALESCE("route_key", ''), COALESCE("category_id", 0), COALESCE("title", ''),
 		       COALESCE("code", ''), COALESCE("summary", ''), COALESCE("body", ''), COALESCE("cover_image", ''),
 		       COALESCE("published_at", ''), COALESCE("source", ''), COALESCE("seo_title", ''), COALESCE("description", ''),
@@ -774,12 +974,15 @@ func (s *Server) contentJSON(response http.ResponseWriter, request *http.Request
 	}
 	query := strings.TrimSpace(request.URL.Query().Get("q"))
 	lang := strings.TrimSpace(request.URL.Query().Get("lang"))
-	result, err := s.queryContent(request.Context(), siteID, query, 0, false, lang, positiveInt(request.URL.Query().Get("page"), 1), positiveInt(request.URL.Query().Get("page_size"), 20), true)
-	if err != nil {
+	page := positiveInt(request.URL.Query().Get("page"), 1)
+	pageSize := min(positiveInt(request.URL.Query().Get("page_size"), 20), maxPublicContentPageSize)
+	ctx := request.Context()
+
+	if err := s.serveCachedPublicJSON(response, ctx, siteID, "content", lang, query, page, pageSize, func() (ContentPage, error) {
+		return s.queryContent(ctx, siteID, query, 0, false, lang, page, pageSize, true)
+	}); err != nil {
 		http.Error(response, "database error", http.StatusInternalServerError)
-		return
 	}
-	writeJSON(response, http.StatusOK, result)
 }
 
 func (s *Server) contentJSONItem(response http.ResponseWriter, request *http.Request, rawID string) {
@@ -798,7 +1001,7 @@ func (s *Server) contentJSONItem(response http.ResponseWriter, request *http.Req
 		return
 	}
 	var contentSiteID int64
-	if err := s.database.QueryRowContext(request.Context(), `SELECT "site_id" FROM "gocms_content" WHERE "id" = ?`, id).Scan(&contentSiteID); err != nil {
+	if err := s.readDB().QueryRowContext(request.Context(), `SELECT "site_id" FROM "gocms_content" WHERE "id" = ?`, id).Scan(&contentSiteID); err != nil {
 		if err == sql.ErrNoRows {
 			http.NotFound(response, request)
 		} else {
@@ -828,7 +1031,7 @@ func (s *Server) contentDetailURL(ctx context.Context, categoryID int64, filenam
 	pattern := routing.DefaultDetailPattern
 	if categoryID > 0 {
 		var storedDirectory, storedPattern string
-		err := s.database.QueryRowContext(ctx, `
+		err := s.readDB().QueryRowContext(ctx, `
 			SELECT COALESCE("detail_path", ''), COALESCE("detail_file_pattern", '')
 			FROM "gocms_category" WHERE "id" = ?`, categoryID).Scan(&storedDirectory, &storedPattern)
 		if err != nil && err != sql.ErrNoRows {

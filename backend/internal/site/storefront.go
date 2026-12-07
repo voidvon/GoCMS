@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"gocms/internal/db"
 	"gocms/internal/generator"
 )
 
@@ -108,13 +107,13 @@ func (s *Server) storefrontDevToolsPublished(r *http.Request) (enabled bool, sea
 		return false, generator.DevToolsSearch{}
 	}
 	ctx := r.Context()
-	site, err := db.GetSiteByHost(ctx, s.database, requestHost(r))
+	site, err := s.lookupSiteByHost(ctx, requestHost(r))
 	if err != nil {
 		id, err := s.resolvePublicSiteID(r)
 		if err != nil {
 			return false, generator.DevToolsSearch{}
 		}
-		site, err = db.GetSiteByID(ctx, s.database, id)
+		site, err = s.lookupSiteByID(ctx, id)
 		if err != nil {
 			return false, generator.DevToolsSearch{}
 		}

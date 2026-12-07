@@ -140,7 +140,7 @@ func (s *Server) userSession(w http.ResponseWriter, r *http.Request) {
 // Group validity belongs to the member service. Authentication responses and
 // membership endpoints must agree about expired, scheduled and disabled groups.
 func (s *Server) memberUser(r *http.Request, profile member.Profile, siteID int64) (siteUser, error) {
-	groups, err := (member.Service{DB: s.database}).ActiveGroupSlugs(r.Context(), profile.ID, siteID)
+	groups, err := s.memberService().ActiveGroupSlugs(r.Context(), profile.ID, siteID)
 	if err != nil {
 		return siteUser{}, err
 	}

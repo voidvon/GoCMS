@@ -1,7 +1,10 @@
 package captcha
 
 import (
+	"context"
+	"errors"
 	"testing"
+	"time"
 )
 
 func TestSlideCaptchaFlow(t *testing.T) {
@@ -48,5 +51,42 @@ func TestSlideCaptchaFlow(t *testing.T) {
 	// 4. Repeated consumption should fail (replay prevention)
 	if svc.VerifyAndConsume(slideData.Key) {
 		t.Fatalf("expected token to be consumed and fail on replay")
+	}
+}
+
+func TestGenerateSlideContextLoadSheddingAndCacheBound(t *testing.T) {
+	svc, err := NewService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	// Enforce a tight cache bound and verify active challenge cap returns ErrBusy,
+	// while expired entries are evicted to make room.
+	svc.maxCache = 2
+	first, err := svc.GenerateSlideContext(t.Context())
+	if err != nil {
+		t.Fatalf("first slide: %v", err)
+	}
+	if _, err := svc.GenerateSlideContext(t.Context()); err != nil {
+		t.Fatalf("second slide: %v", err)
+	}
+	if _, err := svc.GenerateSlideContext(t.Context()); !errors.Is(err, ErrBusy) {
+		t.Fatalf("expected ErrBusy when active cache reaches maxCache, got %v", err)
+	}
+
+	// Expire the first entry and verify a new challenge succeeds after on-demand eviction.
+	svc.mu.Lock()
+	svc.cache[first.Key].createdAt = time.Now().Add(-svc.expireDur - time.Second)
+	svc.mu.Unlock()
+	if _, err := svc.GenerateSlideContext(t.Context()); err != nil {
+		t.Fatalf("expected slide generation to succeed after evicting expired item, got %v", err)
+	}
+
+	// Verify canceled context fails fast without consuming slots.
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := svc.GenerateSlideContext(canceledCtx); err == nil {
+		t.Fatal("expected canceled context to fail")
 	}
 }

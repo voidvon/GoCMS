@@ -35,6 +35,7 @@ func (w *operationResponse) Write(data []byte) (int, error) {
 }
 
 func (s *Server) recordOperation(username string, r *http.Request, result *operationResponse) {
+	s.invalidateContentCache()
 	status := result.status
 	if status == 0 {
 		status = http.StatusOK

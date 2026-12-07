@@ -110,7 +110,7 @@ func normalizeExactRedirect(rule *redirectRule) error {
 
 func (s *Server) exactRedirect(ctx context.Context, siteID int64, source string) (redirectRule, error) {
 	var rule redirectRule
-	err := s.database.QueryRowContext(ctx, `SELECT target_url, status_code, preserve_query FROM gocms_redirect
+	err := s.readDB().QueryRowContext(ctx, `SELECT target_url, status_code, preserve_query FROM gocms_redirect
 		WHERE site_id = ? AND match_type = 'exact' AND source_path = ? AND enabled = 1`, siteID, source).
 		Scan(&rule.TargetURL, &rule.StatusCode, &rule.PreserveQuery)
 	return rule, err

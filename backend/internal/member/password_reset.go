@@ -116,7 +116,7 @@ func (s Service) ResetPassword(ctx context.Context, site int64, token, next stri
 	if TokenHash(hash) != fingerprint {
 		return ErrResetToken
 	}
-	encoded, e := auth.HashPassword(next)
+	encoded, e := auth.HashPasswordContext(ctx, next)
 	if e != nil {
 		return e
 	}

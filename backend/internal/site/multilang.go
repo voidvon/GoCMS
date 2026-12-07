@@ -34,13 +34,13 @@ type dbQueryer interface {
 
 func (s *Server) getTranslatableFieldNames(ctx context.Context, queryer dbQueryer, modelID int64) map[string]bool {
 	if queryer == nil {
-		queryer = s.database
+		queryer = s.readDB()
 	}
 	result := map[string]bool{
 		"title":       true,
 		"summary":     true,
 		"body":        true,
-		"seo_title":    true,
+		"seo_title":   true,
 		"description": true,
 	}
 
@@ -137,7 +137,7 @@ func (s *Server) loadContentTranslationsForIDs(ctx context.Context, contentIDs [
 		args[i] = id
 	}
 
-	rows, err := s.database.QueryContext(ctx, `
+	rows, err := s.readDB().QueryContext(ctx, `
 		SELECT "content_id", "lang", "title", "summary", "body", "seo_title", "description", "extra_data", "publish_status"
 		FROM "`+db.ContentTranslationTable+`"
 		WHERE "content_id" IN (`+strings.Join(placeholders, ",")+`)`, args...)
@@ -175,7 +175,7 @@ func (s *Server) loadContentTranslationsForIDs(ctx context.Context, contentIDs [
 }
 
 func (s *Server) loadContentTranslations(ctx context.Context, contentID int64) (map[string]ContentTranslationItem, error) {
-	rows, err := s.database.QueryContext(ctx, `
+	rows, err := s.readDB().QueryContext(ctx, `
 		SELECT "lang", "title", "summary", "body", "seo_title", "description", "extra_data", "publish_status"
 		FROM "`+db.ContentTranslationTable+`"
 		WHERE "content_id" = ?`, contentID)

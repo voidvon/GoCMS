@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 
+	"gocms/internal/auth"
 	"gocms/internal/member"
 )
 
@@ -58,6 +59,9 @@ func memberResult(w http.ResponseWriter, data any, err error) {
 		return
 	}
 	switch {
+	case errors.Is(err, auth.ErrBusy):
+		w.Header().Set("Retry-After", "3")
+		memberError(w, 503, "service_busy", "Authentication temporarily busy, please retry")
 	case errors.Is(err, member.ErrSessionLimit):
 		memberError(w, 409, "session_limit_reached", "登录会话已达上限，请退出其他会话或联系管理员")
 	case errors.Is(err, member.ErrConflict):
@@ -104,7 +108,7 @@ func (s *Server) memberAPI(w http.ResponseWriter, r *http.Request) {
 		memberAuthenticationError(w, authentication.credential, err)
 		return
 	}
-	service := member.Service{DB: s.database}
+	service := s.memberService()
 	u := authentication.identity
 	switch {
 	case p == "/api/v1/me/identities/google" || p == "/api/v1/me/identities/facebook" || p == "/api/v1/me/identities/microsoft":

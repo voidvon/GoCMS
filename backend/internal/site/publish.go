@@ -53,7 +53,7 @@ func (s *Server) ConfigurePublishing(templates, data, frontend, assets, theme st
 	s.themeMu.Unlock()
 	p := &publication{
 		publisher: generator.Publisher{
-			DB:           s.database,
+			DB:           s.readDB(),
 			Web:          s.siteRoot,
 			Templates:    templates,
 			Data:         data,
@@ -73,7 +73,7 @@ func (s *Server) publicationForSite(ctx context.Context, siteID int64) *publicat
 	}
 	if siteID <= 1 {
 		if s.database != nil {
-			if s1, err := db.GetSiteByID(ctx, s.database, 1); err == nil && s1 != nil {
+			if s1, err := db.GetSiteByID(ctx, s.readDB(), 1); err == nil && s1 != nil {
 				s.publication.mu.Lock()
 				s.publication.publisher.OutputDir = s1.OutputDir
 				s.publication.mu.Unlock()
@@ -90,7 +90,7 @@ func (s *Server) publicationForSite(ctx context.Context, siteID int64) *publicat
 		return pub
 	}
 
-	targetSite, err := db.GetSiteByID(ctx, s.database, siteID)
+	targetSite, err := db.GetSiteByID(ctx, s.readDB(), siteID)
 	if err != nil || targetSite == nil {
 		return nil
 	}
@@ -135,7 +135,7 @@ func (s *Server) publicationForSite(ctx context.Context, siteID int64) *publicat
 
 	pub := &publication{
 		publisher: generator.Publisher{
-			DB:           s.database,
+			DB:           s.readDB(),
 			Web:          s.siteRoot,
 			Templates:    tplRoot,
 			Data:         s.publication.publisher.Data,
@@ -159,6 +159,8 @@ func (s *Server) publicationForSite(ctx context.Context, siteID int64) *publicat
 }
 
 func (s *Server) invalidateSitePublication(siteID int64) {
+	s.invalidateSiteCache()
+	s.invalidateContentCache()
 	s.sitePubMu.Lock()
 	defer s.sitePubMu.Unlock()
 	if s.sitePublications != nil {
@@ -361,6 +363,7 @@ func (s *Server) adminSitemap(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) respondAfterSave(w http.ResponseWriter, r *http.Request, contentID int64) {
+	s.invalidateContentCache()
 	if r.URL.Query().Get("publish") == "1" && s.publication != nil {
 		user := s.currentAdmin(r)
 		siteID, err := s.resolveSiteID(r, user)

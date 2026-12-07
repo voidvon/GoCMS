@@ -51,7 +51,7 @@ func (s *Server) legacyLanguagePrefixes(ctx context.Context, siteID int64) []str
 	}
 	cache.mu.Unlock()
 
-	rows, err := s.database.QueryContext(ctx, `
+	rows, err := s.readDB().QueryContext(ctx, `
 		SELECT "code", "path_prefix", "site_mode"
 		FROM "`+db.LanguageTable+`"
 		WHERE "site_id" = ? AND "is_enabled" = 1`, siteID)

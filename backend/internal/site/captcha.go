@@ -2,9 +2,12 @@ package site
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
+
+	"gocms/internal/captcha"
 )
 
 func (s *Server) captchaSlide(response http.ResponseWriter, request *http.Request) {
@@ -17,8 +20,13 @@ func (s *Server) captchaSlide(response http.ResponseWriter, request *http.Reques
 		return
 	}
 
-	data, err := s.captcha.GenerateSlide()
+	data, err := s.captcha.GenerateSlideContext(request.Context())
 	if err != nil {
+		if errors.Is(err, captcha.ErrBusy) {
+			response.Header().Set("Retry-After", "2")
+			http.Error(response, "captcha busy, retry shortly", http.StatusServiceUnavailable)
+			return
+		}
 		http.Error(response, "failed to generate captcha", http.StatusInternalServerError)
 		return
 	}

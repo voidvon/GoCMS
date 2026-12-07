@@ -74,7 +74,7 @@ func validateRegexRedirect(rule redirectRule) error {
 }
 
 func (s *Server) enabledRegexRedirects(ctx context.Context, siteID int64) ([]redirectRule, error) {
-	rows, err := s.database.QueryContext(ctx, `SELECT source_path, target_url, status_code, preserve_query FROM gocms_redirect
+	rows, err := s.readDB().QueryContext(ctx, `SELECT source_path, target_url, status_code, preserve_query FROM gocms_redirect
 		WHERE site_id = ? AND match_type = 'regex' AND enabled = 1 ORDER BY id`, siteID)
 	if err != nil {
 		return nil, err

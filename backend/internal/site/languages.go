@@ -57,7 +57,7 @@ type LanguageItem struct {
 }
 
 func (s *Server) getLanguages(ctx context.Context, siteID int64) ([]LanguageItem, error) {
-	rows, err := s.database.QueryContext(ctx, `
+	rows, err := s.readDB().QueryContext(ctx, `
 		SELECT "id", "code", "name", "is_default", "is_fallback", "is_enabled", "sort_order", "path_prefix", "site_mode", "domain", "output_dir", "is_admin_default", "contact_card_ids"
 		FROM "`+db.LanguageTable+`" WHERE "site_id" = ?
 		ORDER BY "is_default" DESC, "sort_order" ASC, "id" ASC`, siteID)
@@ -82,16 +82,35 @@ func (s *Server) getLanguages(ctx context.Context, siteID int64) ([]LanguageItem
 }
 
 func (s *Server) getDefaultAndFallbackLang(ctx context.Context, siteID int64) (defaultCode string, fallbackCode string) {
+	useCache := s.readDatabase != nil && s.contentCache != nil
+	if useCache {
+		s.contentCache.mu.RLock()
+		pair, ok := s.contentCache.langs[siteID]
+		s.contentCache.mu.RUnlock()
+		if ok {
+			return pair.defaultCode, pair.fallbackCode
+		}
+	}
+
 	defaultCode = "zh-CN"
 	var dCode, fCode string
-	_ = s.database.QueryRowContext(ctx, `SELECT "code" FROM "`+db.LanguageTable+`" WHERE "site_id" = ? AND "is_default" = 1 ORDER BY "id" LIMIT 1`, siteID).Scan(&dCode)
+	_ = s.readDB().QueryRowContext(ctx, `
+		SELECT
+			COALESCE((SELECT "code" FROM "`+db.LanguageTable+`" WHERE "site_id" = ? AND "is_default" = 1 ORDER BY "id" LIMIT 1), ''),
+			COALESCE((SELECT "code" FROM "`+db.LanguageTable+`" WHERE "site_id" = ? AND "is_fallback" = 1 ORDER BY "id" LIMIT 1), '')`,
+		siteID, siteID).Scan(&dCode, &fCode)
 	if dCode != "" {
 		defaultCode = dCode
 	}
-	_ = s.database.QueryRowContext(ctx, `SELECT "code" FROM "`+db.LanguageTable+`" WHERE "site_id" = ? AND "is_fallback" = 1 ORDER BY "id" LIMIT 1`, siteID).Scan(&fCode)
 	fallbackCode = defaultCode
 	if fCode != "" {
 		fallbackCode = fCode
+	}
+
+	if useCache {
+		s.contentCache.mu.Lock()
+		s.contentCache.langs[siteID] = langDefaultsPair{defaultCode: defaultCode, fallbackCode: fallbackCode}
+		s.contentCache.mu.Unlock()
 	}
 	return defaultCode, fallbackCode
 }

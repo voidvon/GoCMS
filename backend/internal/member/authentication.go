@@ -39,7 +39,7 @@ func (s Service) Register(ctx context.Context, username, email, password string,
 			return Profile{}, ErrInvalid
 		}
 	}
-	encoded, err := auth.HashPassword(password)
+	encoded, err := auth.HashPasswordContext(ctx, password)
 	if err != nil {
 		return Profile{}, err
 	}
@@ -99,7 +99,15 @@ func (s Service) Login(ctx context.Context, in LoginInput) (LoginResult, error) 
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return LoginResult{}, err
 	}
-	if err != nil || status != "active" || !auth.ComparePassword(password, encoded) {
+	var matched bool
+	if err == nil && status == "active" {
+		var cmpErr error
+		matched, cmpErr = auth.ComparePasswordContext(ctx, password, encoded)
+		if cmpErr != nil {
+			return LoginResult{}, cmpErr
+		}
+	}
+	if err != nil || status != "active" || !matched {
 		if _, e := s.DB.ExecContext(ctx, "INSERT INTO gocms_user_login(identifier,success,ip) VALUES(?,0,?)", identifier, ip); e != nil {
 			return LoginResult{}, e
 		}

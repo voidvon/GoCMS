@@ -125,7 +125,7 @@ func (s *Server) authenticateMember(r *http.Request) (memberAuthentication, erro
 	if err != nil {
 		return authentication, err
 	}
-	authentication.identity, err = (member.Service{DB: s.database}).Authenticate(r.Context(), credential.token, authentication.siteID)
+	authentication.identity, err = s.memberService().Authenticate(r.Context(), credential.token, authentication.siteID)
 	return authentication, err
 }
 

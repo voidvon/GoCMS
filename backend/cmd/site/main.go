@@ -151,6 +151,10 @@ func main() {
 	defer stop()
 
 	migrationCtx, cancelMigration := context.WithTimeout(shutdownCtx, 45*time.Second)
+	if err := server.StartReadPool(migrationCtx); err != nil {
+		log.Fatalf("initialize sqlite read pool: %v", err)
+	}
+	defer server.CloseReadPool()
 	if err := server.StartAccessLogWriter(migrationCtx); err != nil {
 		log.Printf("access log database unavailable: %v", err)
 	}

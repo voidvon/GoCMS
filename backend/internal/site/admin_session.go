@@ -55,7 +55,7 @@ func (s *Server) renewAdminSession(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().Unix()
 	var expiresAt, absoluteExpiresAt int64
-	if err := s.database.QueryRowContext(r.Context(), `SELECT expires_at,absolute_expires_at FROM gocms_admin_session WHERE token=?`, cookie.Value).Scan(&expiresAt, &absoluteExpiresAt); err != nil {
+	if err := s.readDB().QueryRowContext(r.Context(), `SELECT expires_at,absolute_expires_at FROM gocms_admin_session WHERE token=?`, cookie.Value).Scan(&expiresAt, &absoluteExpiresAt); err != nil {
 		return
 	}
 	next := min(now+int64(adminSessionIdleTimeout/time.Second), absoluteExpiresAt)

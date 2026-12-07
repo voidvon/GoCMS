@@ -77,7 +77,7 @@ func (u *AdminUser) hasPermission(key string) bool {
 func (s *Server) loadAdmin(ctx context.Context, username string) (*AdminUser, error) {
 	user := &AdminUser{Permissions: []string{}}
 	var permissions, categories, groupSites, userSites, groupSitePerms sql.NullString
-	err := s.database.QueryRowContext(ctx, `SELECT u.id, u.username, u.flags, u.is_super,
+	err := s.readDB().QueryRowContext(ctx, `SELECT u.id, u.username, u.flags, u.is_super,
 		u.group_id, COALESCE(g.permissions, '[]'), u.category_ids, g.site_ids, u.site_ids,
 		COALESCE(g.site_permissions, '{}') FROM gocms_admin_user u
 		LEFT JOIN gocms_admin_group g ON g.id = u.group_id

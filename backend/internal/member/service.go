@@ -16,7 +16,17 @@ var ErrInvalid = errors.New("invalid input")
 var ErrUnauthorized = errors.New("authentication required")
 var ErrNotFound = errors.New("not found")
 
-type Service struct{ DB *sql.DB }
+type Service struct {
+	DB     *sql.DB
+	ReadDB *sql.DB
+}
+
+func (s Service) reader() *sql.DB {
+	if s.ReadDB != nil {
+		return s.ReadDB
+	}
+	return s.DB
+}
 
 // Both DB and Tx implement these reads, so login response preparation can share
 // the transaction that commits the session and site membership.
@@ -50,7 +60,7 @@ func ParseTime(value string) (time.Time, error) {
 	return time.Time{}, ErrInvalid
 }
 func (s Service) Profile(ctx context.Context, id int64) (Profile, error) {
-	return loadProfile(ctx, s.DB, id)
+	return loadProfile(ctx, s.reader(), id)
 }
 
 func loadProfile(ctx context.Context, reader memberReader, id int64) (Profile, error) {
@@ -83,10 +93,14 @@ func (s Service) ChangePassword(ctx context.Context, id int64, old, next string)
 	if err := s.DB.QueryRowContext(ctx, "SELECT password_hash FROM gocms_user WHERE id=? AND status='active'", id).Scan(&hash); err != nil {
 		return err
 	}
-	if !auth.ComparePassword(old, hash) {
+	matched, err := auth.ComparePasswordContext(ctx, old, hash)
+	if err != nil {
+		return err
+	}
+	if !matched {
 		return ErrUnauthorized
 	}
-	encoded, err := auth.HashPassword(next)
+	encoded, err := auth.HashPasswordContext(ctx, next)
 	if err != nil {
 		return err
 	}
@@ -115,7 +129,7 @@ func (s Service) ChangePassword(ctx context.Context, id int64, old, next string)
 	return tx.Commit()
 }
 func (s Service) Memberships(ctx context.Context, id int64, siteIDOpt ...int64) ([]Membership, error) {
-	return loadMemberships(ctx, s.DB, id, siteIDOpt...)
+	return loadMemberships(ctx, s.reader(), id, siteIDOpt...)
 }
 
 func loadMemberships(ctx context.Context, reader memberReader, id int64, siteIDOpt ...int64) ([]Membership, error) {

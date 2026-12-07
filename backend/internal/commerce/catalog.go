@@ -26,8 +26,16 @@ var ErrPriceChanged = errors.New("commerce price changed")
 
 type Service struct {
 	DB        *sql.DB
+	ReadDB    *sql.DB
 	Cipher    *payment.Cipher
 	Providers map[string]payment.Provider
+}
+
+func (s Service) reader() *sql.DB {
+	if s.ReadDB != nil {
+		return s.ReadDB
+	}
+	return s.DB
 }
 
 type Offer struct {
@@ -166,7 +174,7 @@ func (s Service) Offers(ctx context.Context, site int64, public bool, page int, 
 	}
 	query += ` ORDER BY f.content_id DESC,f.id LIMIT 50 OFFSET ?`
 	args = append(args, (page-1)*50)
-	rows, err := s.DB.QueryContext(ctx, query, args...)
+	rows, err := s.reader().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +204,7 @@ func scanAccount(row scanner) (Account, error) {
 }
 
 func (s Service) Accounts(ctx context.Context, site int64) ([]Account, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+accountColumns+` FROM gocms_payment_account WHERE site_id=? ORDER BY id DESC LIMIT 100`, site)
+	rows, err := s.reader().QueryContext(ctx, `SELECT `+accountColumns+` FROM gocms_payment_account WHERE site_id=? ORDER BY id DESC LIMIT 100`, site)
 	if err != nil {
 		return nil, err
 	}

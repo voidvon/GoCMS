@@ -95,7 +95,7 @@ func validateVariantDimensions(specifications []Specification, dimensions []Dime
 // requested content; it contains no prices, disabled SKU rows or credentials.
 func (s Service) PublicDimensions(ctx context.Context, site, content int64) ([]Dimension, error) {
 	var raw string
-	if err := s.DB.QueryRowContext(ctx, `SELECT dimensions_json FROM gocms_commerce_product WHERE site_id=? AND content_id=?`, site, content).Scan(&raw); err != nil {
+	if err := s.reader().QueryRowContext(ctx, `SELECT dimensions_json FROM gocms_commerce_product WHERE site_id=? AND content_id=?`, site, content).Scan(&raw); err != nil {
 		return nil, err
 	}
 	dimensions := []Dimension{}

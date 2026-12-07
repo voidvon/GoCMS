@@ -29,7 +29,7 @@ func (s *Server) configurePayments() error {
 			s.paymentKeySource = "environment"
 		}
 	}
-	s.commerce = &commerce.Service{DB: s.database, Cipher: cipher, Providers: map[string]payment.Provider{"pingpong": pingpong.Provider{}}}
+	s.commerce = &commerce.Service{DB: s.database, ReadDB: s.readDatabase, Cipher: cipher, Providers: map[string]payment.Provider{"pingpong": pingpong.Provider{}}}
 	return nil
 }
 
@@ -303,12 +303,12 @@ func (s *Server) publicCommerce(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(p) == 1 && p[0] == "storefront" && r.Method == http.MethodGet {
-		current, err := db.GetSiteByID(r.Context(), s.database, site)
+		current, err := s.lookupSiteByID(r.Context(), site)
 		if err != nil {
 			commerceError(w, err)
 			return
 		}
-		settings, err := db.LoadSiteSettingsForSite(r.Context(), s.database, site)
+		settings, err := db.LoadSiteSettingsForSite(r.Context(), s.readDB(), site)
 		if err != nil {
 			commerceError(w, err)
 			return

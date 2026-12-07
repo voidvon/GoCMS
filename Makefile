@@ -1,4 +1,4 @@
-.PHONY: dev backend backend-once frontend storefront embedded-assets build generate test release release-dry-run deploy deploy-dry-run
+.PHONY: dev backend backend-once frontend storefront embedded-assets build generate test bench bench-e2e release release-dry-run deploy deploy-dry-run
 
 AIR := $(shell command -v air 2>/dev/null || ( [ -x "$$(go env GOPATH)/bin/air" ] && echo "$$(go env GOPATH)/bin/air" ))
 
@@ -47,3 +47,7 @@ deploy:
 	node scripts/deploy.mjs $(if $(TARGET),--target "$(TARGET)") $(if $(TAG),--tag "$(TAG)") $(if $(SOURCE),--source "$(SOURCE)") $(if $(FILE),--file "$(FILE)") $(if $(filter 1 true,$(DRY_RUN)),--dry-run)
 deploy-dry-run:
 	node scripts/deploy.mjs $(if $(TARGET),--target "$(TARGET)") $(if $(TAG),--tag "$(TAG)") $(if $(SOURCE),--source "$(SOURCE)") $(if $(FILE),--file "$(FILE)") --dry-run
+bench:
+	cd backend && go test -tags nodynamic -run=^$$ -bench='^Benchmark(APIRead|APICPUAndAuth|ConcurrentWrite|MixedWorkload)$$' -benchtime=$(or $(BENCHTIME),800ms) -benchmem ./internal/site
+bench-e2e:
+	node scripts/bench/run-bench.mjs $(if $(DURATION),--duration "$(DURATION)") $(if $(CONCURRENCY),--concurrency "$(CONCURRENCY)") $(if $(CONTENTS),--contents "$(CONTENTS)") $(if $(OUT),--out "$(OUT)")

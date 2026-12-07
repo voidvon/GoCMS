@@ -110,7 +110,7 @@ func (s Service) Authenticate(ctx context.Context, token string, siteIDOpt ...in
 	tokenHash := TokenHash(token)
 	args := []any{tokenHash, time.Now().Unix()}
 
-	err := s.DB.QueryRowContext(ctx, query, args...).Scan(&p.ID, &originSiteID, &p.Username, &p.Email, &p.DisplayName, &p.AvatarURL, &status, &rawSiteIDs, &p.HasPassword, &expires)
+	err := s.reader().QueryRowContext(ctx, query, args...).Scan(&p.ID, &originSiteID, &p.Username, &p.Email, &p.DisplayName, &p.AvatarURL, &status, &rawSiteIDs, &p.HasPassword, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Identity{}, ErrUnauthorized
 	}
@@ -179,7 +179,7 @@ func SessionID(hash string) string {
 	return hex.EncodeToString(v[:])
 }
 func (s Service) Sessions(ctx context.Context, id int64, current string) ([]Session, error) {
-	rows, err := s.DB.QueryContext(ctx, "SELECT token_hash,expires_at,created_at,ip,user_agent FROM gocms_user_session WHERE user_id=? AND expires_at>? ORDER BY created_at DESC", id, time.Now().Unix())
+	rows, err := s.reader().QueryContext(ctx, "SELECT token_hash,expires_at,created_at,ip,user_agent FROM gocms_user_session WHERE user_id=? AND expires_at>? ORDER BY created_at DESC", id, time.Now().Unix())
 	if err != nil {
 		return nil, err
 	}

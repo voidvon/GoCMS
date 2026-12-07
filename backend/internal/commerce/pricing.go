@@ -62,7 +62,7 @@ func pricingSettings(ctx context.Context, q rowQuerier, site int64) (PricingSett
 	return p, err
 }
 func (s Service) Pricing(ctx context.Context, site int64) (PricingSettings, error) {
-	return pricingSettings(ctx, s.DB, site)
+	return pricingSettings(ctx, s.reader(), site)
 }
 
 var decimalRate = regexp.MustCompile(`^[0-9]{1,13}(\.[0-9]{1,12})?$`)
@@ -271,7 +271,7 @@ func quoteOffer(ctx context.Context, q rowQuerier, site int64, p PricingSettings
 	return o, nil
 }
 func (s Service) QuoteOffers(ctx context.Context, site int64, items []Offer, target string) ([]Offer, error) {
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}

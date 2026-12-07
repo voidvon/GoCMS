@@ -291,6 +291,10 @@ func (s *Server) StartAccessLogMetrics(ctx context.Context) {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
 		business := s.database.Stats()
+		var readers sql.DBStats
+		if s.readDatabase != nil {
+			readers = s.readDatabase.Stats()
+		}
 		database := s.accessLogDB()
 		var logs sql.DBStats
 		if database != nil {
@@ -304,6 +308,13 @@ func (s *Server) StartAccessLogMetrics(ctx context.Context) {
 				current := s.database.Stats()
 				businessWaits, businessWait := current.WaitCount-business.WaitCount, current.WaitDuration-business.WaitDuration
 				business = current
+				var readerWaits int64
+				var readerWait time.Duration
+				if s.readDatabase != nil {
+					rc := s.readDatabase.Stats()
+					readerWaits, readerWait = rc.WaitCount-readers.WaitCount, rc.WaitDuration-readers.WaitDuration
+					readers = rc
+				}
 				var logWaits int64
 				var logWait time.Duration
 				if database != nil && database != s.database {
@@ -316,8 +327,8 @@ func (s *Server) StartAccessLogMetrics(ctx context.Context) {
 					queueMetrics = fmt.Sprintf(" queue_depth=%d written_total=%d sqlite_busy_total=%d dropped_other_total=%d dropped_404_total=%d dropped_5xx_total=%d",
 						len(w.queue), w.written.Load(), w.busy.Load(), w.dropped[0].Load(), w.dropped[1].Load(), w.dropped[2].Load())
 				}
-				log.Printf("database pool (1m): business_waits=%d business_wait=%s access_waits=%d access_wait=%s%s",
-					businessWaits, businessWait, logWaits, logWait, queueMetrics)
+				log.Printf("database pool (1m): business_waits=%d business_wait=%s reader_waits=%d reader_wait=%s access_waits=%d access_wait=%s%s",
+					businessWaits, businessWait, readerWaits, readerWait, logWaits, logWait, queueMetrics)
 			}
 		}
 	}()

@@ -413,6 +413,7 @@ func (s *Server) adminThemeActivate(response http.ResponseWriter, request *http.
 		}
 		if s.database != nil {
 			_, _ = s.database.ExecContext(request.Context(), `UPDATE "gocms_site" SET "theme_id" = ?, "updated_at" = CURRENT_TIMESTAMP WHERE "id" = ?`, definition.Manifest.ID, siteID)
+			s.invalidateSiteCache()
 		}
 		if siteID == 1 {
 			if err := themepkg.SaveActive(dataRoot, definition.Manifest.ID); err != nil {
@@ -438,6 +439,7 @@ func (s *Server) adminThemeActivate(response http.ResponseWriter, request *http.
 
 	if s.database != nil {
 		_, _ = s.database.ExecContext(request.Context(), `UPDATE "gocms_site" SET "theme_id" = ?, "updated_at" = CURRENT_TIMESTAMP WHERE "id" = ?`, definition.Manifest.ID, siteID)
+		s.invalidateSiteCache()
 	}
 	if siteID == 1 {
 		_ = themepkg.SaveActive(dataRoot, definition.Manifest.ID)

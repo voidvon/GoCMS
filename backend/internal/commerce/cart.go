@@ -20,7 +20,7 @@ func (s Service) Variants(ctx context.Context, site int64, ids []int64) ([]Offer
 		placeholders[i] = "?"
 		args = append(args, id)
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+publicOfferColumns+availableOfferFrom+` WHERE `+availableOfferWhere+` AND f.id IN (`+strings.Join(placeholders, ",")+`) ORDER BY f.id`, args...)
+	rows, err := s.reader().QueryContext(ctx, `SELECT `+publicOfferColumns+availableOfferFrom+` WHERE `+availableOfferWhere+` AND f.id IN (`+strings.Join(placeholders, ",")+`) ORDER BY f.id`, args...)
 	if err != nil {
 		return nil, err
 	}
