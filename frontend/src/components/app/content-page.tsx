@@ -6,13 +6,13 @@ import { ArrowDown, ArrowUp, ExternalLink, FileText, ImagePlus, Library, LoaderC
 import {
   createContent,
   deleteContent,
-  getCategories,
+  getCategoryOptions,
   getContent,
   getContentItem,
   getContentEditorSchema,
   publishContent,
   uploadMedia,
-  type CategoryItem,
+  type CategoryOption,
   type AdminUser,
   type Content,
   type ContentListItem,
@@ -157,7 +157,7 @@ const emptyContent: ContentInput = {
   extra_data: {},
 }
 
-function categoryName(categories: CategoryItem[], categoryID: number) {
+function categoryName(categories: CategoryOption[], categoryID: number) {
   return categories.find((category) => category.id === categoryID)?.name ?? "未分类"
 }
 
@@ -697,7 +697,7 @@ function ContentEditor({
   canReview: boolean
   canManageCommerce: boolean
   content: ContentInput
-  categories: CategoryItem[]
+  categories: CategoryOption[]
   models: ContentEditorModel[]
   modelFields: ModelField[]
   onSave: (content: ContentInput, action: ContentSaveAction) => void | Promise<void>
@@ -1377,7 +1377,7 @@ export function ContentPage({ user }: { user: AdminUser }) {
   // 标题与缩略图是列表的主要编辑入口，权限判断与操作列保持一致。
   const canEditItem = (item: ContentListItem) => allowed("content.edit") && (!item.visible || canReview)
   const [items, setItems] = useState<ContentListItem[]>([])
-  const [categories, setCategories] = useState<CategoryItem[]>([])
+  const [categories, setCategories] = useState<CategoryOption[]>([])
   const [models, setModels] = useState<ContentEditorModel[]>([])
   const [modelFields, setModelFields] = useState<ModelField[]>([])
   const [query, setQuery] = useState("")
@@ -1405,7 +1405,7 @@ export function ContentPage({ user }: { user: AdminUser }) {
   const categoryOptions = useMemo(() => flattenCategoryTree(categories).filter((c) => c.page_type !== "link"), [categories])
 
   useEffect(() => {
-    getCategories(activeLang).then(setCategories).catch(() => setCategories([]))
+    getCategoryOptions(activeLang).then(setCategories).catch(() => setCategories([]))
     getContentEditorSchema().then(({ models, fields }) => {
       setModels(models)
       setModelFields(fields)

@@ -687,6 +687,11 @@ export type CategoryItem = {
   translations?: Record<string, CategoryTranslationItem>
 }
 
+export type CategoryOption = Pick<
+  CategoryItem,
+  "id" | "name" | "parent_id" | "order_id" | "page_type" | "model_id" | "commerce_enabled"
+>
+
 export type CategoryInput = Omit<CategoryItem, "id" | "route_id" | "content_count"> & {
   route_id?: number
   translations?: Record<string, CategoryTranslationItem>
@@ -952,6 +957,14 @@ export function contentImagePreviewURL(siteId: number, path: string) {
 
 export function getCategories(lang?: string) {
   return request<CategoryItem[]>(`/api/admin/categories${query({ lang: lang || undefined })}`)
+}
+
+export function getCategoryOptions(lang?: string) {
+  return request<CategoryOption[]>(`/api/admin/categories${query({ view: "options", lang: lang || undefined })}`)
+}
+
+export function getCategoryItem(id: number, lang?: string) {
+  return request<CategoryItem>(`/api/admin/categories/${id}${query({ lang: lang || undefined })}`)
 }
 
 export function getLanguages(siteId?: number) {

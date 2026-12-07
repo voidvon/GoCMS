@@ -41,12 +41,28 @@ func TestTranslationFallbackStopsAtConfiguredLanguage(t *testing.T) {
 			}
 			categories := func(lang string) CategoryItem {
 				t.Helper()
-				res := categoryRequest(t, server, token, http.MethodGet, "/api/admin/categories?lang="+lang, "")
-				var items []CategoryItem
-				if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &items) != nil || len(items) != 1 {
-					t.Fatalf("categories returned %d: %s", res.Code, res.Body.String())
+				res := categoryRequest(t, server, token, http.MethodGet, "/api/admin/categories/1?lang="+lang, "")
+				var detail CategoryItem
+				if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &detail) != nil {
+					t.Fatalf("category detail returned %d: %s", res.Code, res.Body.String())
 				}
-				return items[0]
+				listRes := categoryRequest(t, server, token, http.MethodGet, "/api/admin/categories?lang="+lang, "")
+				var listItems []CategoryItem
+				if listRes.Code != http.StatusOK || json.Unmarshal(listRes.Body.Bytes(), &listItems) != nil || len(listItems) != 1 {
+					t.Fatalf("categories list returned %d: %s", listRes.Code, listRes.Body.String())
+				}
+				if listItems[0].Name != detail.Name || listItems[0].LinkURL != detail.LinkURL {
+					t.Fatalf("category list (%+v) diverged from detail (%+v)", listItems[0], detail)
+				}
+				if listItems[0].SEOTitle != "" || listItems[0].Description != "" || listItems[0].CoverContent != "" || len(listItems[0].Translations) != 0 {
+					t.Fatalf("category list leaked heavy detail fields: %+v", listItems[0])
+				}
+				optRes := categoryRequest(t, server, token, http.MethodGet, "/api/admin/categories?view=options&lang="+lang, "")
+				var optItems []CategoryOption
+				if optRes.Code != http.StatusOK || json.Unmarshal(optRes.Body.Bytes(), &optItems) != nil || len(optItems) != 1 || optItems[0].Name != detail.Name {
+					t.Fatalf("category options diverged from detail (%d): %s", optRes.Code, optRes.Body.String())
+				}
+				return detail
 			}
 
 			for _, lang := range []string{"en", "fr", "es"} {

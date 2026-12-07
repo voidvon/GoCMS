@@ -1,5 +1,5 @@
 import { useDialogState } from "@/lib/use-dialog-state"
-import { useEffect, useMemo, useState, type ReactNode } from "react"
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
   ChevronDown,
   ChevronRight,
@@ -14,6 +14,7 @@ import {
   createCategory,
   deleteCategory,
   getCategories,
+  getCategoryItem,
   getCategoryEditorOptions,
   updateCategory,
   type AdminUser,
@@ -48,6 +49,16 @@ function buildInitialCategoryTranslations(
 ): Record<string, CategoryTranslationItem> {
   const source = category.translations || {}
   const output: Record<string, CategoryTranslationItem> = {}
+
+  for (const [code, item] of Object.entries(source)) {
+    output[code] = {
+      name: item.name || "",
+      seo_title: item.seo_title || "",
+      description: item.description || "",
+      cover_content: item.cover_content || "",
+      link_url: item.link_url || "",
+    }
+  }
 
   for (const lang of availableLanguages) {
     if (source[lang.code]) {
@@ -308,13 +319,15 @@ export function CategoriesPage({ user }: { user: AdminUser }) {
   const [error, setError] = useState("")
   const [expanded, setExpanded] = useState<Set<number>>(new Set())
   const [editorActive, setEditorActive] = useState(false)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const detailReqRef = useRef(0)
   const [editing, setEditing] = useState<CategoryItem | null>(null)
   const [form, setForm] = useState<CategoryInput>(emptyCategory)
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting, deletingDialog] = useDialogState<CategoryItem>()
   const [deleteSaving, setDeleteSaving] = useState(false)
 
-  const { languages, defaultLang, fallbackLang, activeLang, refreshLanguages } = useLanguage()
+  const { languages, defaultLang, fallbackLang, activeLang } = useLanguage()
 
   const enabledLanguages: Language[] = useMemo(() => {
     const list = languages.filter((l) => l.is_enabled === 1)
@@ -376,6 +389,7 @@ export function CategoriesPage({ user }: { user: AdminUser }) {
 
   useEffect(() => {
     let active = true
+    setLoading(true)
     Promise.all([getCategories(activeLang), getCategoryEditorOptions()])
       .then(([nextCategories, { models, template_files, template_groups }]) => {
         if (!active) return
@@ -384,17 +398,6 @@ export function CategoriesPage({ user }: { user: AdminUser }) {
         setTemplateFiles(template_files)
         setTemplateGroups(template_groups)
         setError("")
-        setEditing((prevEditing) => {
-          if (prevEditing) {
-            const updated = nextCategories.find((category) => category.id === prevEditing.id)
-            if (updated) {
-              setForm(categoryInput(updated, template_groups, template_files))
-              setTranslations(buildInitialCategoryTranslations(updated, defaultLang, enabledLanguages))
-              return updated
-            }
-          }
-          return prevEditing
-        })
       })
       .catch((loadError) => {
         if (active) setError(loadError instanceof Error ? loadError.message : "分类加载失败")
@@ -408,7 +411,7 @@ export function CategoriesPage({ user }: { user: AdminUser }) {
     return () => {
       active = false
     }
-  }, [defaultLang, activeLang, enabledLanguages])
+  }, [activeLang, activeSiteId])
 
   function update<K extends keyof CategoryInput>(key: K, value: CategoryInput[K]) {
     setForm((current) => ({ ...current, [key]: value }))
@@ -457,7 +460,8 @@ export function CategoriesPage({ user }: { user: AdminUser }) {
   }
 
   function openNew(parentID = 0) {
-    void refreshLanguages()
+    detailReqRef.current += 1
+    setDetailLoading(false)
     const parent = categories.find((category) => category.id === parentID)
     const listPath = defaultListPath(parentID, parent)
     setEditing(null)
@@ -477,16 +481,34 @@ export function CategoriesPage({ user }: { user: AdminUser }) {
   }
 
   function openEdit(category: CategoryItem) {
-    void refreshLanguages()
+    const reqID = ++detailReqRef.current
     setEditing(category)
     setCategoryActiveTab("base")
-    const initial = categoryInput(category, templateGroups, templateFiles)
-    setForm(initial)
-    setTranslations(buildInitialCategoryTranslations(category, defaultLang, enabledLanguages))
     setEditorActive(true)
+    setDetailLoading(true)
+    getCategoryItem(category.id, activeLang)
+      .then((detail) => {
+        if (detailReqRef.current !== reqID) return
+        setEditing(detail)
+        setForm(categoryInput(detail, templateGroups, templateFiles))
+        setTranslations(buildInitialCategoryTranslations(detail, defaultLang, enabledLanguages))
+        setError("")
+      })
+      .catch((loadError) => {
+        if (detailReqRef.current !== reqID) return
+        showError(loadError, "读取栏目详情失败")
+        closeEditor()
+      })
+      .finally(() => {
+        if (detailReqRef.current === reqID) {
+          setDetailLoading(false)
+        }
+      })
   }
 
   function closeEditor() {
+    detailReqRef.current += 1
+    setDetailLoading(false)
     setEditorActive(false)
     setEditing(null)
     setForm(emptyCategory)
@@ -521,8 +543,8 @@ export function CategoriesPage({ user }: { user: AdminUser }) {
       showSuccess(publicationMessage(result, "栏目"))
       const nextCategories = await refreshCategories()
       if (editing) {
-        const updated = nextCategories.find((category) => category.id === editing.id)
-        if (updated) {
+        if (nextCategories.some((category) => category.id === editing.id)) {
+          const updated = await getCategoryItem(editing.id, activeLang)
           setEditing(updated)
           setForm(categoryInput(updated, templateGroups, templateFiles))
           setTranslations(buildInitialCategoryTranslations(updated, defaultLang, enabledLanguages))
@@ -618,6 +640,11 @@ export function CategoriesPage({ user }: { user: AdminUser }) {
 
         <section className="min-w-0 overflow-hidden rounded-xl border bg-card text-card-foreground lg:flex lg:h-full lg:min-h-0 lg:flex-col">
           {editorActive ? (
+            detailLoading ? (
+              <div className="flex h-64 flex-1 items-center justify-center text-muted-foreground">
+                <LoaderCircle className="size-5 animate-spin" />
+              </div>
+            ) : (
             <>
               <Tabs value={categoryActiveTab} onValueChange={setCategoryActiveTab} className="flex min-h-0 flex-1 flex-col w-full gap-0">
                 <div className="flex h-12 shrink-0 items-center border-b bg-muted/30 px-4">
@@ -982,6 +1009,7 @@ export function CategoriesPage({ user }: { user: AdminUser }) {
                 <Button onClick={() => save(true)} disabled={saving || !(translations[defaultLang]?.name?.trim() || form.name.trim())}>保存并发布</Button>
               </div>
             </>
+            )
           ) : (
             <div className="flex flex-1 flex-col items-center justify-center gap-4 px-4 text-center">
               <FolderTree className="size-8 text-muted-foreground" />

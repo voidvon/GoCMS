@@ -396,3 +396,134 @@ func TestCustomRouteIDAndRouteKey(t *testing.T) {
 		t.Fatalf("expected 400 Bad Request for illegal route_key, got %d", invalidResp.Code)
 	}
 }
+
+func TestAdminCategoriesOmitsHeavyFieldsAndSupportsOptionsAndDetail(t *testing.T) {
+	server, database, token := newCategoryTestServer(t)
+	if _, err := database.Exec(`
+		INSERT INTO gocms_language (code, name, is_enabled) VALUES ('en', 'English', 1), ('fr', 'Français', 1);
+		INSERT INTO gocms_site (id, name, code, domain) VALUES (2, 'Second Site', 'site-two', 'two.example.test');
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	largeCover := "<section>" + strings.Repeat("<p>Rich cover page paragraph content.</p>", 1200) + "</section>"
+	largeDesc := strings.Repeat("SEO meta description segment. ", 40)
+
+	var firstCatID int64
+	for i := 1; i <= 10; i++ {
+		res, err := database.Exec(`
+			INSERT INTO gocms_category (site_id, name, parent_id, order_id, page_type, route_id, seo_title, description, cover_content, model_id, commerce_enabled)
+			VALUES (1, ?, 0, ?, 'cover', ?, 'Base SEO', ?, ?, 2, 1)`,
+			"栏目"+strconv.Itoa(i), i, i, largeDesc, largeCover)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cid, err := res.LastInsertId()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if firstCatID == 0 {
+			firstCatID = cid
+		}
+		for _, lang := range []string{"zh-CN", "en", "fr"} {
+			if _, err := database.Exec(`
+				INSERT INTO gocms_category_translation (category_id, lang, name, seo_title, description, cover_content, link_url)
+				VALUES (?, ?, ?, 'SEO Title', ?, ?, '')`,
+				cid, lang, lang+" Category "+strconv.Itoa(i), largeDesc, largeCover); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// Seed a category on site 2 as well to verify cross-site isolation.
+	site2Res, err := database.Exec(`INSERT INTO gocms_category (site_id, name, parent_id, order_id, route_id, cover_content) VALUES (2, 'Other Site Cat', 0, 1, 1, ?)`, largeCover)
+	if err != nil {
+		t.Fatal(err)
+	}
+	site2CatID, _ := site2Res.LastInsertId()
+
+	// 1. Lightweight options mode (?view=options) returns only 7 selector fields.
+	optResp := categoryRequest(t, server, token, http.MethodGet, "/api/admin/categories?view=options&lang=en", "")
+	if optResp.Code != http.StatusOK {
+		t.Fatalf("options returned %d: %s", optResp.Code, optResp.Body.String())
+	}
+	var rawOptions []map[string]json.RawMessage
+	if err := json.Unmarshal(optResp.Body.Bytes(), &rawOptions); err != nil {
+		t.Fatal(err)
+	}
+	if len(rawOptions) != 10 {
+		t.Fatalf("expected 10 category options, got %d", len(rawOptions))
+	}
+	wantOptionFields := []string{"id", "name", "parent_id", "order_id", "page_type", "model_id", "commerce_enabled"}
+	for _, entry := range rawOptions {
+		if len(entry) != len(wantOptionFields) {
+			t.Fatalf("unexpected option fields: %v", entry)
+		}
+		for _, f := range wantOptionFields {
+			if _, ok := entry[f]; !ok {
+				t.Fatalf("missing option field %q in %v", f, entry)
+			}
+		}
+	}
+	if optResp.Body.Len() > 2048 {
+		t.Fatalf("options payload unexpectedly large: %d bytes", optResp.Body.Len())
+	}
+
+	// 2. Default tree list omits cover_content, seo_title, description, and translations.
+	listResp := categoryRequest(t, server, token, http.MethodGet, "/api/admin/categories?lang=en", "")
+	if listResp.Code != http.StatusOK {
+		t.Fatalf("list returned %d: %s", listResp.Code, listResp.Body.String())
+	}
+	var listItems []CategoryItem
+	if err := json.Unmarshal(listResp.Body.Bytes(), &listItems); err != nil {
+		t.Fatal(err)
+	}
+	if len(listItems) != 10 || listItems[0].Name != "en Category 1" {
+		t.Fatalf("unexpected list items: %+v", listItems)
+	}
+	for _, item := range listItems {
+		if item.CoverContent != "" || item.SEOTitle != "" || item.Description != "" || len(item.Translations) != 0 {
+			t.Fatalf("tree list included heavy detail fields: %+v", item)
+		}
+	}
+	if listResp.Body.Len() > 8192 {
+		t.Fatalf("tree list payload unexpectedly large: %d bytes", listResp.Body.Len())
+	}
+
+	// 3. Single-category detail endpoint returns full cover_content, SEO fields, and all translations.
+	detailResp := categoryRequest(t, server, token, http.MethodGet, "/api/admin/categories/"+strconv.FormatInt(firstCatID, 10)+"?lang=en", "")
+	if detailResp.Code != http.StatusOK {
+		t.Fatalf("detail returned %d: %s", detailResp.Code, detailResp.Body.String())
+	}
+	var detail CategoryItem
+	if err := json.Unmarshal(detailResp.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.CoverContent != largeCover || detail.Description != largeDesc || len(detail.Translations) != 3 || detail.Translations["fr"].CoverContent != largeCover {
+		t.Fatalf("detail missing cover_content, description, or translations: translations=%d", len(detail.Translations))
+	}
+
+	// Cross-site category detail must return 404.
+	crossResp := categoryRequest(t, server, token, http.MethodGet, "/api/admin/categories/"+strconv.FormatInt(site2CatID, 10), "")
+	if crossResp.Code != http.StatusNotFound {
+		t.Fatalf("cross-site category detail returned %d, want 404", crossResp.Code)
+	}
+
+	// 4. Content-only editor can read options/list for content selector, but cannot read full category detail without categories permission.
+	if _, err := database.Exec(`
+		INSERT INTO gocms_admin_group (id, name, permissions) VALUES (10, 'ContentOnly', '["content","content.edit"]');
+		INSERT INTO gocms_admin_user (username, password_hash, group_id, is_super, disabled) VALUES ('editor_only', 'x', 10, 0, 0);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	editorToken, err := server.createSession("editor_only")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := categoryRequest(t, server, editorToken, http.MethodGet, "/api/admin/categories?view=options&lang=en", ""); r.Code != http.StatusOK {
+		t.Fatalf("content editor options returned %d: %s", r.Code, r.Body.String())
+	}
+	if r := categoryRequest(t, server, editorToken, http.MethodGet, "/api/admin/categories/"+strconv.FormatInt(firstCatID, 10), ""); r.Code != http.StatusForbidden {
+		t.Fatalf("content editor detail without categories permission returned %d, want 403", r.Code)
+	}
+}

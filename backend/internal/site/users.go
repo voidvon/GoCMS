@@ -225,9 +225,13 @@ func (s *Server) authorizeAdminRoute(w http.ResponseWriter, r *http.Request, rou
 		switch module {
 		case "stats", "notifications":
 			return true
-		case "languages", "categories":
-			// The shell and content editor use the language and category lists.
-			if r.Method == http.MethodGet && route != categoryEditorOptionsRoute {
+		case "languages":
+			if r.Method == http.MethodGet {
+				return true
+			}
+		case "categories":
+			// The shell and content editor use the category list and options.
+			if r.Method == http.MethodGet && route == "/api/admin/categories" {
 				return true
 			}
 		}

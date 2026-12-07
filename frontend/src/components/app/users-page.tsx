@@ -7,16 +7,17 @@ import {
   deleteAdminAccount,
   saveAdminGroup,
   deleteAdminGroup,
-  getCategories,
+  getCategoryOptions,
   type AdminAccount,
   type AdminGroup,
-  type CategoryItem,
+  type CategoryOption,
   type SiteOption,
 } from "@/lib/api"
 import { useSite } from "@/lib/site-context"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import {
   Dialog,
   DialogContent,
@@ -115,7 +116,7 @@ function renderActiveSitePerms(
 export function UsersPage({ currentUserID }: { currentUserID: number }) {
   const { managedSites: sites, activeSite } = useSite()
   const [accounts, setAccounts] = useState<AdminAccount[]>([])
-  const [categories, setCategories] = useState<CategoryItem[]>([])
+  const [categories, setCategories] = useState<CategoryOption[]>([])
   const [groups, setGroups] = useState<AdminGroup[]>([])
   const [permissions, setPermissions] = useState<{ key: string; label: string }[]>([])
   const [account, setAccount, accountDialog] = useDialogState<AdminAccount>()
@@ -132,7 +133,7 @@ export function UsersPage({ currentUserID }: { currentUserID: number }) {
     const [users, groupData, categoryList] = await Promise.all([
       getAdminAccounts(),
       getAdminGroups(),
-      getCategories().catch(() => []),
+      getCategoryOptions().catch(() => []),
     ])
     setCategories(categoryList)
     setAccounts(users)
@@ -714,7 +715,7 @@ export function UsersPage({ currentUserID }: { currentUserID: number }) {
                           {categories.length === 0 ? (
                             <p className="text-xs text-muted-foreground">暂无可分配栏目。</p>
                           ) : (
-                            <div className="grid grid-cols-2 gap-2 max-h-40 overflow-y-auto pt-1">
+                            <ScrollArea className="max-h-40" contentClassName="grid grid-cols-2 gap-2 pt-1 pr-2">
                               {categories.map((c) => {
                                 const checked = account.category_ids?.includes(c.id) ?? false
                                 return (
@@ -736,7 +737,7 @@ export function UsersPage({ currentUserID }: { currentUserID: number }) {
                                   </label>
                                 )
                               })}
-                            </div>
+                            </ScrollArea>
                           )}
                           {account.category_ids.length === 0 && (
                             <p className="text-xs text-destructive">未勾选任何栏目，该账号将不能管理任何内容。</p>

@@ -1,20 +1,22 @@
 import type { CategoryItem } from "@/lib/api"
 
-export type CategoryNode = CategoryItem & {
-  children: CategoryNode[]
+type CategoryTreeBase = Pick<CategoryItem, "id" | "parent_id" | "order_id">
+
+export type CategoryNode<T extends CategoryTreeBase = CategoryItem> = T & {
+  children: CategoryNode<T>[]
 }
 
-export type FlatCategory = CategoryItem & {
+export type FlatCategory<T extends CategoryTreeBase = CategoryItem> = T & {
   depth: number
 }
 
-function sortCategories(left: CategoryNode, right: CategoryNode) {
+function sortCategories<T extends CategoryTreeBase>(left: CategoryNode<T>, right: CategoryNode<T>) {
   return left.order_id - right.order_id || left.id - right.id
 }
 
-export function buildCategoryTree(categories: CategoryItem[]) {
-  const nodes = new Map<number, CategoryNode>()
-  const children = new Map<number, CategoryNode[]>()
+export function buildCategoryTree<T extends CategoryTreeBase = CategoryItem>(categories: T[]) {
+  const nodes = new Map<number, CategoryNode<T>>()
+  const children = new Map<number, CategoryNode<T>[]>()
 
   categories.forEach((category) => {
     nodes.set(category.id, { ...category, children: [] })
@@ -33,10 +35,10 @@ export function buildCategoryTree(categories: CategoryItem[]) {
   const roots = categories
     .filter((category) => category.parent_id <= 0 || !nodes.has(category.parent_id) || category.parent_id === category.id)
     .map((category) => nodes.get(category.id))
-    .filter((node): node is CategoryNode => Boolean(node))
+    .filter((node): node is CategoryNode<T> => Boolean(node))
   const visited = new Set<number>()
 
-  function attach(node: CategoryNode) {
+  function attach(node: CategoryNode<T>) {
     if (visited.has(node.id)) return
     visited.add(node.id)
     node.children = (children.get(node.id) ?? [])
@@ -57,10 +59,10 @@ export function buildCategoryTree(categories: CategoryItem[]) {
   return roots.sort(sortCategories)
 }
 
-export function flattenCategoryTree(categories: CategoryItem[], excludedID?: number) {
-  const result: FlatCategory[] = []
+export function flattenCategoryTree<T extends CategoryTreeBase = CategoryItem>(categories: T[], excludedID?: number) {
+  const result: FlatCategory<T>[] = []
 
-  function visit(nodes: CategoryNode[], depth: number) {
+  function visit(nodes: CategoryNode<T>[], depth: number) {
     nodes.forEach((node) => {
       if (node.id === excludedID) return
       result.push({ ...node, depth })

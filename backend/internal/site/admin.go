@@ -101,6 +101,16 @@ type AdminStats struct {
 	Access AccessLogSummary `json:"access"`
 }
 
+type CategoryOption struct {
+	ID              int64  `json:"id"`
+	Name            string `json:"name"`
+	ParentID        int64  `json:"parent_id"`
+	OrderID         int64  `json:"order_id"`
+	PageType        string `json:"page_type"`
+	ModelID         int64  `json:"model_id"`
+	CommerceEnabled bool   `json:"commerce_enabled"`
+}
+
 type CategoryItem struct {
 	CommerceEnabled   bool                               `json:"commerce_enabled"`
 	ID                int64                              `json:"id"`
@@ -400,16 +410,27 @@ func (s *Server) adminCategories(response http.ResponseWriter, request *http.Req
 		requestedLang = defaultLang
 	}
 
-	rows, err := s.database.QueryContext(request.Context(), `
+	if strings.EqualFold(strings.TrimSpace(request.URL.Query().Get("view")), "options") {
+		s.writeCategoryOptions(response, request.Context(), siteID, requestedLang, defaultLang, fallbackLang)
+		return
+	}
+
+	rows, err := s.readDB().QueryContext(request.Context(), `
 		SELECT c."id", c."name", c."parent_id", c."order_id", c."list_page_size", c."page_type", c."route_id",
-		       (SELECT COUNT(*) FROM "gocms_content" content WHERE content."category_id" = c."id"),
+		       COALESCE(cc."cnt", 0),
 		       c."list_path", c."list_file_pattern", c."list_template", c."cover_template", c."detail_path",
-		       c."detail_file_pattern", c."detail_template", COALESCE(c."seo_title", ''), COALESCE(c."description", ''),
-		       COALESCE(c."cover_content", ''), COALESCE(c."model_id", 1), COALESCE(c."link_url", ''),
-		       COALESCE(c."nav_position", 'main'), COALESCE(c."commerce_enabled",0)
+		       c."detail_file_pattern", c."detail_template",
+		       COALESCE(c."model_id", 1), COALESCE(c."link_url", ''),
+		       COALESCE(c."nav_position", 'main'), COALESCE(c."commerce_enabled", 0)
 		FROM "gocms_category" c
+		LEFT JOIN (
+			SELECT "category_id", COUNT(*) AS "cnt"
+			FROM "gocms_content"
+			WHERE "site_id" = ?
+			GROUP BY "category_id"
+		) cc ON cc."category_id" = c."id"
 		WHERE c."site_id" = ?
-		ORDER BY c."parent_id", c."order_id", c."id"`, siteID)
+		ORDER BY c."parent_id", c."order_id", c."id"`, siteID, siteID)
 	if err != nil {
 		http.Error(response, "database error", http.StatusInternalServerError)
 		return
@@ -421,54 +442,158 @@ func (s *Server) adminCategories(response http.ResponseWriter, request *http.Req
 		if err := rows.Scan(&item.ID, &item.Name, &item.ParentID, &item.OrderID, &item.ListPageSize, &item.PageType, &item.RouteID,
 			&item.ContentCount, &item.ListPath, &item.ListFilePattern, &item.ListTemplate,
 			&item.CoverTemplate, &item.DetailPath, &item.DetailFilePattern, &item.DetailTemplate,
-			&item.SEOTitle, &item.Description, &item.CoverContent, &item.ModelID, &item.LinkURL, &item.NavPosition, &item.CommerceEnabled); err != nil {
+			&item.ModelID, &item.LinkURL, &item.NavPosition, &item.CommerceEnabled); err != nil {
 			http.Error(response, "database error", http.StatusInternalServerError)
 			return
 		}
 		items = append(items, item)
 	}
+	if err := rows.Err(); err != nil {
+		http.Error(response, "database error", http.StatusInternalServerError)
+		return
+	}
 	_ = rows.Close()
 
-	allTranslations, _ := s.loadAllCategoryTranslations(request.Context())
+	allTranslations, _ := s.loadSiteCategoryListTranslations(request.Context(), siteID)
 	for i := range items {
 		translations := allTranslations[items[i].ID]
-		if translations == nil {
-			translations = make(map[string]CategoryTranslationItem)
-		}
 		if len(translations) == 0 {
-			translations[defaultLang] = CategoryTranslationItem{
-				Name:         items[i].Name,
-				SEOTitle:     items[i].SEOTitle,
-				Description:  items[i].Description,
-				CoverContent: items[i].CoverContent,
-				LinkURL:      items[i].LinkURL,
+			translations = map[string]categoryListTranslation{
+				defaultLang: {
+					name:    items[i].Name,
+					linkURL: items[i].LinkURL,
+				},
 			}
 		}
 
 		trans := translations[requestedLang]
 		fallbackTrans := translations[fallbackLang]
-		items[i].Name = translation.Text(trans.Name, fallbackTrans.Name)
-		items[i].SEOTitle = translation.Text(trans.SEOTitle, fallbackTrans.SEOTitle)
-		items[i].Description = translation.Text(trans.Description, fallbackTrans.Description)
-		items[i].CoverContent = translation.Text(trans.CoverContent, fallbackTrans.CoverContent)
-		items[i].LinkURL = translation.Text(trans.LinkURL, fallbackTrans.LinkURL)
-		items[i].IsFallback = requestedLang != fallbackLang && strings.TrimSpace(trans.Name) == "" && strings.TrimSpace(fallbackTrans.Name) != ""
+		items[i].Name = translation.Text(trans.name, fallbackTrans.name)
+		items[i].LinkURL = translation.Text(trans.linkURL, fallbackTrans.linkURL)
+		items[i].IsFallback = requestedLang != fallbackLang && strings.TrimSpace(trans.name) == "" && strings.TrimSpace(fallbackTrans.name) != ""
 		if items[i].IsFallback {
 			items[i].FallbackLang = fallbackLang
 		}
-
 		items[i].Lang = requestedLang
-		items[i].Translations = translations
+	}
+	writeJSON(response, http.StatusOK, items)
+}
+
+func (s *Server) writeCategoryOptions(response http.ResponseWriter, ctx context.Context, siteID int64, requestedLang, defaultLang, fallbackLang string) {
+	rows, err := s.readDB().QueryContext(ctx, `
+		SELECT c."id", c."name", c."parent_id", c."order_id", c."page_type",
+		       COALESCE(c."model_id", 1), COALESCE(c."commerce_enabled", 0)
+		FROM "gocms_category" c
+		WHERE c."site_id" = ?
+		ORDER BY c."parent_id", c."order_id", c."id"`, siteID)
+	if err != nil {
+		http.Error(response, "database error", http.StatusInternalServerError)
+		return
+	}
+	defer rows.Close()
+
+	items := make([]CategoryOption, 0)
+	for rows.Next() {
+		var item CategoryOption
+		if err := rows.Scan(&item.ID, &item.Name, &item.ParentID, &item.OrderID, &item.PageType, &item.ModelID, &item.CommerceEnabled); err != nil {
+			http.Error(response, "database error", http.StatusInternalServerError)
+			return
+		}
+		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
 		http.Error(response, "database error", http.StatusInternalServerError)
 		return
 	}
+	_ = rows.Close()
+
+	allTranslations, _ := s.loadSiteCategoryListTranslations(ctx, siteID)
+	for i := range items {
+		translations := allTranslations[items[i].ID]
+		if len(translations) == 0 {
+			translations = map[string]categoryListTranslation{
+				defaultLang: {name: items[i].Name},
+			}
+		}
+		trans := translations[requestedLang]
+		fallbackTrans := translations[fallbackLang]
+		items[i].Name = translation.Text(trans.name, fallbackTrans.name)
+	}
 	writeJSON(response, http.StatusOK, items)
 }
 
+func (s *Server) adminCategoryDetail(response http.ResponseWriter, request *http.Request, id int64) {
+	user := s.currentAdmin(request)
+	siteID, err := s.resolveSiteID(request, user)
+	if err != nil {
+		http.Error(response, err.Error(), http.StatusForbidden)
+		return
+	}
+
+	requestedLang := strings.TrimSpace(request.URL.Query().Get("lang"))
+	defaultLang, fallbackLang := s.getDefaultAndFallbackLang(request.Context(), siteID)
+	if requestedLang == "" {
+		requestedLang = defaultLang
+	}
+
+	var item CategoryItem
+	err = s.readDB().QueryRowContext(request.Context(), `
+		SELECT c."id", c."name", c."parent_id", c."order_id", c."list_page_size", c."page_type", c."route_id",
+		       (SELECT COUNT(*) FROM "gocms_content" content WHERE content."category_id" = c."id"),
+		       c."list_path", c."list_file_pattern", c."list_template", c."cover_template", c."detail_path",
+		       c."detail_file_pattern", c."detail_template", COALESCE(c."seo_title", ''), COALESCE(c."description", ''),
+		       COALESCE(c."cover_content", ''), COALESCE(c."model_id", 1), COALESCE(c."link_url", ''),
+		       COALESCE(c."nav_position", 'main'), COALESCE(c."commerce_enabled", 0)
+		FROM "gocms_category" c
+		WHERE c."id" = ? AND c."site_id" = ?`, id, siteID).Scan(
+		&item.ID, &item.Name, &item.ParentID, &item.OrderID, &item.ListPageSize, &item.PageType, &item.RouteID,
+		&item.ContentCount, &item.ListPath, &item.ListFilePattern, &item.ListTemplate,
+		&item.CoverTemplate, &item.DetailPath, &item.DetailFilePattern, &item.DetailTemplate,
+		&item.SEOTitle, &item.Description, &item.CoverContent, &item.ModelID, &item.LinkURL, &item.NavPosition, &item.CommerceEnabled,
+	)
+	if err == sql.ErrNoRows {
+		http.Error(response, "category not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(response, "database error", http.StatusInternalServerError)
+		return
+	}
+
+	translations, err := s.loadCategoryTranslations(request.Context(), item.ID)
+	if err != nil {
+		http.Error(response, "database error", http.StatusInternalServerError)
+		return
+	}
+	if len(translations) == 0 {
+		translations[defaultLang] = CategoryTranslationItem{
+			Name:         item.Name,
+			SEOTitle:     item.SEOTitle,
+			Description:  item.Description,
+			CoverContent: item.CoverContent,
+			LinkURL:      item.LinkURL,
+		}
+	}
+
+	trans := translations[requestedLang]
+	fallbackTrans := translations[fallbackLang]
+	item.Name = translation.Text(trans.Name, fallbackTrans.Name)
+	item.SEOTitle = translation.Text(trans.SEOTitle, fallbackTrans.SEOTitle)
+	item.Description = translation.Text(trans.Description, fallbackTrans.Description)
+	item.CoverContent = translation.Text(trans.CoverContent, fallbackTrans.CoverContent)
+	item.LinkURL = translation.Text(trans.LinkURL, fallbackTrans.LinkURL)
+	item.IsFallback = requestedLang != fallbackLang && strings.TrimSpace(trans.Name) == "" && strings.TrimSpace(fallbackTrans.Name) != ""
+	if item.IsFallback {
+		item.FallbackLang = fallbackLang
+	}
+	item.Lang = requestedLang
+	item.Translations = translations
+
+	writeJSON(response, http.StatusOK, item)
+}
+
 func (s *Server) adminCategory(response http.ResponseWriter, request *http.Request, rawID string) {
-	if request.Method != http.MethodPut && request.Method != http.MethodPatch && request.Method != http.MethodDelete {
+	if request.Method != http.MethodGet && request.Method != http.MethodPut && request.Method != http.MethodPatch && request.Method != http.MethodDelete {
 		methodNotAllowed(response)
 		return
 	}
@@ -478,6 +603,10 @@ func (s *Server) adminCategory(response http.ResponseWriter, request *http.Reque
 	id, err := strconv.ParseInt(rawID, 10, 64)
 	if err != nil || id < 1 {
 		http.Error(response, "invalid category id", http.StatusBadRequest)
+		return
+	}
+	if request.Method == http.MethodGet {
+		s.adminCategoryDetail(response, request, id)
 		return
 	}
 	if request.Method == http.MethodDelete {

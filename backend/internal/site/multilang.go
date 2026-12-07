@@ -70,7 +70,7 @@ func (s *Server) getTranslatableFieldNames(ctx context.Context, queryer dbQuerye
 }
 
 func (s *Server) loadCategoryTranslations(ctx context.Context, categoryID int64) (map[string]CategoryTranslationItem, error) {
-	rows, err := s.database.QueryContext(ctx, `
+	rows, err := s.readDB().QueryContext(ctx, `
 		SELECT "lang", "name", "seo_title", "description", "cover_content", COALESCE("link_url", '')
 		FROM "`+db.CategoryTranslationTable+`"
 		WHERE "category_id" = ?`, categoryID)
@@ -92,36 +92,43 @@ func (s *Server) loadCategoryTranslations(ctx context.Context, categoryID int64)
 			}
 		}
 	}
-	return translations, nil
+	return translations, rows.Err()
 }
 
-func (s *Server) loadAllCategoryTranslations(ctx context.Context) (map[int64]map[string]CategoryTranslationItem, error) {
-	rows, err := s.database.QueryContext(ctx, `
-		SELECT "category_id", "lang", "name", "seo_title", "description", "cover_content", COALESCE("link_url", '')
-		FROM "`+db.CategoryTranslationTable+`"`)
+type categoryListTranslation struct {
+	name    string
+	linkURL string
+}
+
+// loadSiteCategoryListTranslations loads only lightweight display fields (name
+// and link_url) scoped to siteID, avoiding reading cover_content/SEO blobs on
+// category tree and selector endpoints.
+func (s *Server) loadSiteCategoryListTranslations(ctx context.Context, siteID int64) (map[int64]map[string]categoryListTranslation, error) {
+	rows, err := s.readDB().QueryContext(ctx, `
+		SELECT ct."category_id", ct."lang", ct."name", COALESCE(ct."link_url", '')
+		FROM "`+db.CategoryTranslationTable+`" ct
+		INNER JOIN "gocms_category" c ON c."id" = ct."category_id"
+		WHERE c."site_id" = ?`, siteID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	result := make(map[int64]map[string]CategoryTranslationItem)
+	result := make(map[int64]map[string]categoryListTranslation)
 	for rows.Next() {
 		var catID int64
-		var lang, name, seoTitle, desc, cover, linkURL string
-		if err := rows.Scan(&catID, &lang, &name, &seoTitle, &desc, &cover, &linkURL); err == nil {
+		var lang, name, linkURL string
+		if err := rows.Scan(&catID, &lang, &name, &linkURL); err == nil {
 			if result[catID] == nil {
-				result[catID] = make(map[string]CategoryTranslationItem)
+				result[catID] = make(map[string]categoryListTranslation)
 			}
-			result[catID][lang] = CategoryTranslationItem{
-				Name:         name,
-				SEOTitle:     seoTitle,
-				Description:  desc,
-				CoverContent: cover,
-				LinkURL:      linkURL,
+			result[catID][lang] = categoryListTranslation{
+				name:    name,
+				linkURL: linkURL,
 			}
 		}
 	}
-	return result, nil
+	return result, rows.Err()
 }
 
 func (s *Server) loadContentTranslationsForIDs(ctx context.Context, contentIDs []int64) (map[int64]map[string]ContentTranslationItem, error) {
