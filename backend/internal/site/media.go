@@ -635,20 +635,21 @@ type MediaReference struct {
 }
 
 func (s *Server) readMediaReferences(ctx context.Context, id int64) ([]MediaReference, error) {
+	paymentsURL := s.adminBasePath() + "/payments"
 	rows, err := s.database.QueryContext(ctx, `
  SELECT ref.content_id, COALESCE(content.title, ''), ref.field_name, ''
  FROM gocms_media_ref ref
  LEFT JOIN gocms_content content ON content.id=ref.content_id
  WHERE ref.media_id=?
  UNION ALL
- SELECT 0, '售卖项：' || offer.name, 'offer:' || offer.id, '/admin/payments'
+ SELECT 0, '售卖项：' || offer.name, 'offer:' || offer.id, ?
  FROM gocms_commerce_offer offer JOIN gocms_media media ON media.site_id=offer.site_id AND media.public_path=offer.image_url
  WHERE media.id=? AND offer.archived=0
  UNION ALL
- SELECT 0, '订单：' || item.order_id, 'order:' || item.order_id, '/admin/payments'
+ SELECT 0, '订单：' || item.order_id, 'order:' || item.order_id, ?
  FROM gocms_commerce_order_item item JOIN gocms_commerce_order orders ON orders.id=item.order_id
  JOIN gocms_media media ON media.site_id=orders.site_id AND media.public_path=item.image_url
- WHERE media.id=?`, id, id, id)
+ WHERE media.id=?`, id, paymentsURL, id, paymentsURL, id)
 	if err != nil {
 		return nil, err
 	}

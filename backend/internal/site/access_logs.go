@@ -196,7 +196,8 @@ func (s *Server) recordAccessLog(request *http.Request, result *accessResponse) 
 		path = "/"
 	}
 	lowerPath := strings.ToLower(path)
-	if strings.HasPrefix(lowerPath, "/api/") || lowerPath == "/admin" || strings.HasPrefix(lowerPath, "/admin/") {
+	adminBase := s.adminBasePath()
+	if strings.HasPrefix(lowerPath, "/api/") || isPathPrefix(lowerPath, adminBase) {
 		return
 	}
 	status := result.status

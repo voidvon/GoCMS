@@ -1,53 +1,58 @@
 import { useCallback, useEffect, useState } from "react"
 
+import { getAdminBase } from "@/lib/admin-base"
+
 export type AdminView = "security" | "redirects" | "commerce-dimensions" | "orders" | "mail" | "member-login" | "geography" | "database-backup" | "sites" | "payments" | "members" | "overview" | "content" | "categories" | "models" | "languages" | "messages" | "publish" | "theme" | "api-keys" | "media" | "users" | "logs" | "traffic"
 
-const adminPaths: Record<AdminView, string> = {
-  security: "/admin/security",
-  redirects: "/admin/redirects",
-  "commerce-dimensions": "/admin/commerce-dimensions",
- orders: "/admin/orders",
-  mail: "/admin/mail",
-  "member-login": "/admin/member-login",
-  geography: "/admin/geography",
-  "database-backup": "/admin/database-backup",
-  payments: "/admin/payments",
-  sites: "/admin/sites",
-  members: "/admin/members",
-  logs: "/admin/logs",
-  traffic: "/admin/traffic",
-  users: "/admin/users",
-  media: "/admin/media",
-  overview: "/admin/",
-  publish: "/admin/publish",
-  theme: "/admin/theme",
-  content: "/admin/content",
-  categories: "/admin/categories",
-  models: "/admin/models",
-  languages: "/admin/languages",
-  messages: "/admin/messages",
-  "api-keys": "/admin/api-keys",
+const adminViewSlugs: Record<AdminView, string> = {
+  security: "security",
+  redirects: "redirects",
+  "commerce-dimensions": "commerce-dimensions",
+  orders: "orders",
+  mail: "mail",
+  "member-login": "member-login",
+  geography: "geography",
+  "database-backup": "database-backup",
+  payments: "payments",
+  sites: "sites",
+  members: "members",
+  logs: "logs",
+  traffic: "traffic",
+  users: "users",
+  media: "media",
+  overview: "",
+  publish: "publish",
+  theme: "theme",
+  content: "content",
+  categories: "categories",
+  models: "models",
+  languages: "languages",
+  messages: "messages",
+  "api-keys": "api-keys",
 }
 
 function normalizedPath(pathname: string) {
-  if (pathname === "/admin") {
-    return "/admin/"
+  const base = getAdminBase()
+  if (pathname === base) {
+    return `${base}/`
   }
   return pathname.replace(/\/+$/, "") || "/"
 }
 
+export function pathForView(view: AdminView) {
+  const base = getAdminBase()
+  const slug = adminViewSlugs[view]
+  return slug ? `${base}/${slug}` : `${base}/`
+}
+
 export function viewForPath(pathname: string): AdminView {
   const path = normalizedPath(pathname)
-  for (const [view, viewPath] of Object.entries(adminPaths)) {
-    if (normalizedPath(viewPath) === path) {
-      return view as AdminView
+  for (const view of Object.keys(adminViewSlugs) as AdminView[]) {
+    if (normalizedPath(pathForView(view)) === path) {
+      return view
     }
   }
   return "overview"
-}
-
-export function pathForView(view: AdminView) {
-  return adminPaths[view]
 }
 
 export function useAdminRoute() {
@@ -60,8 +65,9 @@ export function useAdminRoute() {
   }, [])
 
   useEffect(() => {
+    const base = getAdminBase()
     const canonicalPath = pathForView(view)
-    if (window.location.pathname.startsWith("/admin") && window.location.pathname !== canonicalPath) {
+    if ((window.location.pathname === base || window.location.pathname.startsWith(`${base}/`)) && window.location.pathname !== canonicalPath) {
       window.history.replaceState(null, "", canonicalPath)
     }
   }, [view])

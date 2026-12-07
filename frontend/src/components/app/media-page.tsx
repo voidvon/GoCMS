@@ -1,4 +1,5 @@
 import { showError, showSuccess } from "@/components/app/admin-notifications"
+import { pathForView } from "@/lib/admin-router"
 import { getErrorMessage } from "@/lib/errors"
 import { mediaImageAccept } from "@/lib/media"
 import { useEffect, useRef, useState, type FormEvent } from "react"
@@ -116,7 +117,7 @@ function MediaDetails({ asset, open, onOpenChangeComplete, onClose, onDeleted }:
                 <ul className="space-y-2">
                   {detail.references.map((reference) => (
                     <li key={`${reference.content_id}:${reference.field_name}`} className="flex items-start justify-between gap-3 rounded-md border p-2">
-                      <a className="min-w-0 break-all underline underline-offset-4" href={reference.url || `/admin/content?edit=${reference.content_id}`}>
+                      <a className="min-w-0 break-all underline underline-offset-4" href={reference.url || `${pathForView("content")}?edit=${reference.content_id}`}>
                         {reference.title || `内容 #${reference.content_id}`}
                       </a>
                       <span className="shrink-0 text-muted-foreground">{reference.field_name === "body" ? "正文" : reference.field_name === "cover_image" ? "封面" : reference.url ? "交易图片" : reference.field_name}</span>

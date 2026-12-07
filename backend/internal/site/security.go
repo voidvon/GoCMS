@@ -160,6 +160,11 @@ func (s *Server) adminSecurity(w http.ResponseWriter, r *http.Request) {
 				accountInputError(w, err.Error())
 				return
 			}
+			adminBase := s.adminBasePath()
+			if security.Matches(p, adminBase) || security.Matches(p, adminBase+"/") {
+				accountInputError(w, "扫描规则不能覆盖当前后台入口路径")
+				return
+			}
 			if err := security.SaveConfig(r.Context(), s.database, scope, p); err != nil {
 				accountError(w, err)
 				return

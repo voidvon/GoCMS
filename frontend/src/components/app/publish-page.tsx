@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { ExternalLink, LoaderCircle, RefreshCw } from "lucide-react"
+import { pathForView } from "@/lib/admin-router"
 import { usePublication } from "@/lib/publication-context"
 import { generatePublishIndexes, getPublishTargets, publishSite, type IndexFormat, type PublishIndexFile, type PublishTarget } from "@/lib/api"
 import { Button } from "@/components/ui/button"
@@ -201,7 +202,7 @@ export function PublishPage() {
                     <TableCell className="text-xs text-muted-foreground">{target.mode === "standalone" ? "独立站点" : "主站索引"}</TableCell>
                     <TableCell className="max-w-64 whitespace-normal">
                       {target.issue ? (
-                        <a className="text-xs text-destructive underline" href={target.mode === "standalone" ? "/admin/languages" : "/admin/sites"}>{target.issue}，前往配置</a>
+                        <a className="text-xs text-destructive underline" href={pathForView(target.mode === "standalone" ? "languages" : "sites")}>{target.issue}，前往配置</a>
                       ) : <a className="break-all text-xs text-muted-foreground hover:text-foreground hover:underline" href={address} target="_blank" rel="noopener noreferrer">{address}</a>}
                     </TableCell>
                     {indexFormats.map(format => (

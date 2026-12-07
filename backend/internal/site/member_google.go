@@ -102,6 +102,16 @@ func safeOAuthNext(value string) string {
 	}
 	return u.String()
 }
+func (s *Server) safeOAuthNext(value string) string {
+	next := safeOAuthNext(value)
+	adminBase := s.adminBasePath()
+	if u, err := url.Parse(next); err == nil {
+		if isPathPrefix(strings.ToLower(path.Clean(u.Path)), adminBase) {
+			return "/shop/cart"
+		}
+	}
+	return next
+}
 func (s *Server) googleSite(r *http.Request) (memberoauth.Config, error) {
 	return s.googleConfigForOrigin(r.Context(), requestScheme(r)+"://"+strings.ToLower(requestHost(r)))
 }
@@ -231,7 +241,7 @@ func (s *Server) startGoogle(w http.ResponseWriter, r *http.Request, test bool) 
 	verifier := oauth2.GenerateVerifier()
 	_, err = s.database.ExecContext(r.Context(), `DELETE FROM gocms_member_oauth_state WHERE expires_at<=?`, time.Now().Unix())
 	if err == nil {
-		_, err = s.database.ExecContext(r.Context(), `INSERT INTO gocms_member_oauth_state(state_hash,browser_hash,site_id,revision,nonce,verifier,next_path,user_id,session_hash,expires_at,origin,provider,recovery) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, memberoauth.Hash(state), memberoauth.Hash(browser), c.SiteID, c.Revision, nonce, verifier, safeOAuthNext(in.Next), user, session, time.Now().Add(10*time.Minute).Unix(), c.PublicURL, c.ProviderName(), in.Recover)
+		_, err = s.database.ExecContext(r.Context(), `INSERT INTO gocms_member_oauth_state(state_hash,browser_hash,site_id,revision,nonce,verifier,next_path,user_id,session_hash,expires_at,origin,provider,recovery) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, memberoauth.Hash(state), memberoauth.Hash(browser), c.SiteID, c.Revision, nonce, verifier, s.safeOAuthNext(in.Next), user, session, time.Now().Add(10*time.Minute).Unix(), c.PublicURL, c.ProviderName(), in.Recover)
 	}
 	if err != nil {
 		memberResult(w, nil, err)
@@ -291,11 +301,11 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 	fail = func(code string) {
 		code = strings.Replace(code, "google_", loginProvider(r)+"_", 1)
 		if test {
-			http.Redirect(w, r, adminLoginTestURL(r, "failed"), http.StatusSeeOther)
+			http.Redirect(w, r, s.adminLoginTestURL(r, "failed"), http.StatusSeeOther)
 		} else if recovery {
 			http.Redirect(w, r, "/shop/forgot-password?oauth_error="+url.QueryEscape(code), http.StatusSeeOther)
 		} else {
-			http.Redirect(w, r, "/shop/login?next="+url.QueryEscape(safeOAuthNext(next))+"&oauth_error="+url.QueryEscape(code), http.StatusSeeOther)
+			http.Redirect(w, r, "/shop/login?next="+url.QueryEscape(s.safeOAuthNext(next))+"&oauth_error="+url.QueryEscape(code), http.StatusSeeOther)
 		}
 	}
 	c, err := s.providerSite(r)
@@ -355,7 +365,7 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 			fail("google_failed")
 			return
 		}
-		http.Redirect(w, r, adminLoginTestURL(r, "success"), http.StatusSeeOther)
+		http.Redirect(w, r, s.adminLoginTestURL(r, "success"), http.StatusSeeOther)
 		return
 	}
 	if recovery {
@@ -396,7 +406,7 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 	if result.Session.Token != "" {
 		setMemberSessionCookie(w, r, result.Session)
 	}
-	http.Redirect(w, r, safeOAuthNext(next), http.StatusSeeOther)
+	http.Redirect(w, r, s.safeOAuthNext(next), http.StatusSeeOther)
 }
 
 func (s *Server) memberGoogleIdentity(w http.ResponseWriter, r *http.Request, authentication memberAuthentication) {
@@ -434,8 +444,8 @@ func loginIdentityProvider(r *http.Request) string {
 	return "google"
 }
 
-func adminLoginTestURL(r *http.Request, result string) string {
-	target := "/admin/member-login?oauth_test=" + result
+func (s *Server) adminLoginTestURL(r *http.Request, result string) string {
+	target := s.adminBasePath() + "/member-login?oauth_test=" + result
 	if loginProvider(r) != "google" {
 		target += "&provider=" + loginProvider(r)
 	}

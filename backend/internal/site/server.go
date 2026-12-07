@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"gocms/internal/captcha"
 	"gocms/internal/commerce"
@@ -58,6 +59,7 @@ type Server struct {
 	frontendRoot               string
 	frontendFS                 fs.FS
 	frontendDevProxy           http.Handler
+	adminPathVal               atomic.Value
 	storefrontRoot             string
 	storefrontFS               fs.FS
 	storefrontDevProxy         http.Handler
@@ -165,12 +167,45 @@ func New(database *sql.DB, siteRoot string) (*Server, error) {
 		return nil, err
 	}
 	if database != nil {
+		if adminPath, err := db.LoadAdminPath(context.Background(), database); err == nil {
+			server.setAdminBasePath(adminPath)
+		}
 		server.security, err = security.New(database)
 		if err != nil {
 			return nil, fmt.Errorf("initialize security: %w", err)
 		}
 	}
 	return server, nil
+}
+
+// AdminBasePath returns the currently configured admin entry prefix (e.g. "/admin").
+func (s *Server) AdminBasePath() string {
+	return s.adminBasePath()
+}
+
+func (s *Server) adminBasePath() string {
+	if s == nil {
+		return db.DefaultAdminPath
+	}
+	if v, ok := s.adminPathVal.Load().(string); ok && v != "" {
+		return v
+	}
+	return db.DefaultAdminPath
+}
+
+func (s *Server) setAdminBasePath(p string) {
+	if s == nil {
+		return
+	}
+	normalized, err := db.NormalizeAdminPath(p)
+	if err != nil {
+		normalized = db.DefaultAdminPath
+	}
+	s.adminPathVal.Store(normalized)
+}
+
+func isPathPrefix(lowerPath, prefix string) bool {
+	return lowerPath == prefix || strings.HasPrefix(lowerPath, prefix+"/")
 }
 
 func (s *Server) readDB() *sql.DB {
@@ -288,7 +323,27 @@ func (s *Server) serveHTTP(response http.ResponseWriter, request *http.Request) 
 		response.Header().Set("X-Robots-Tag", "noindex, follow")
 		response.Header().Set("Cache-Control", "no-store")
 	}
-	if !strings.HasPrefix(strings.ToLower(cleanPath), "/api/") {
+	adminBase := s.adminBasePath()
+	lowerClean := strings.ToLower(cleanPath)
+	adminAPIPrefix := adminBase + "/api"
+	isCustomAdminAPI := isPathPrefix(lowerClean, adminAPIPrefix)
+	isDefaultAdminAPI := isPathPrefix(lowerClean, "/api/admin")
+	if isDefaultAdminAPI && adminBase != db.DefaultAdminPath {
+		http.NotFound(response, request)
+		return
+	}
+	if isCustomAdminAPI {
+		rest := cleanPath[len(adminAPIPrefix):]
+		rewrittenPath := "/api/admin" + rest
+		cloned := request.Clone(request.Context())
+		cloned.URL.Path = rewrittenPath
+		cloned.URL.RawPath = ""
+		request = cloned
+		cleanPath = rewrittenPath
+		lowerClean = strings.ToLower(cleanPath)
+	}
+	isAdminPage := isPathPrefix(lowerClean, adminBase)
+	if !strings.HasPrefix(lowerClean, "/api/") && !isAdminPage {
 		if s.checkAliasRedirect(response, request) {
 			return
 		}
@@ -296,11 +351,11 @@ func (s *Server) serveHTTP(response http.ResponseWriter, request *http.Request) 
 			return
 		}
 	}
-	if (s.frontendDevProxy != nil || s.frontendRoot != "" || s.frontendFS != nil) && (cleanPath == "/admin" || strings.HasPrefix(cleanPath, "/admin/")) {
+	if (s.frontendDevProxy != nil || s.frontendRoot != "" || s.frontendFS != nil) && isAdminPage {
 		s.serveAdminApp(response, request)
 		return
 	}
-	lowerAdminPath := strings.ToLower(cleanPath)
+	lowerAdminPath := lowerClean
 	if strings.HasPrefix(lowerAdminPath, "/api/admin/") {
 		response.Header().Set("Cache-Control", "private, no-store")
 	}

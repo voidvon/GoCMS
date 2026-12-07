@@ -1,7 +1,13 @@
 import { useId, useState, type FormEvent } from "react"
-import { Check, Download, Info, LoaderCircle, RefreshCw, Settings } from "lucide-react"
+import { Check, Download, Info, LoaderCircle, RefreshCw, RotateCcw, Settings, Shuffle } from "lucide-react"
 
 import { version } from "../../../package.json"
+import {
+  defaultAdminBase,
+  generateRandomAdminPath,
+  getAdminBase,
+  replaceAdminBaseInLocation,
+} from "@/lib/admin-base"
 import { checkForUpdate, installUpdate, type UpdateCheck } from "@/lib/api"
 import { defaultAdminName, useAdminSettings } from "@/lib/admin-settings-context"
 import { showError, showSuccess } from "@/components/app/admin-notifications"
@@ -56,8 +62,106 @@ function AdminNameForm({ adminName }: { adminName: string }) {
   )
 }
 
+function previewNormalizedPath(raw: string): string {
+  const trimmed = raw.trim().toLowerCase()
+  if (!trimmed) return defaultAdminBase
+  const prefixed = trimmed.startsWith("/") ? trimmed : `/${trimmed}`
+  return prefixed.length > 1 ? prefixed.replace(/\/+$/, "") : prefixed
+}
+
+function AdminPathForm({ adminPath }: { adminPath: string }) {
+  const { saveAdminPath } = useAdminSettings()
+  const inputId = useId()
+  const [pathInput, setPathInput] = useState(adminPath)
+  const [saving, setSaving] = useState(false)
+  const normalizedPreview = previewNormalizedPath(pathInput)
+  const changed = normalizedPreview !== adminPath
+  const previewURL = `${window.location.origin}${normalizedPreview}/`
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (saving || !changed) return
+    setSaving(true)
+    try {
+      const saved = await saveAdminPath(pathInput)
+      setPathInput(saved)
+      if (saved !== getAdminBase()) {
+        showSuccess(`后台入口已更新为 ${saved}/，正在跳转到新地址…`)
+        window.location.replace(replaceAdminBaseInLocation(saved))
+        return
+      }
+      showSuccess("后台入口路径已保存")
+    } catch (error) {
+      showError(error, "保存后台入口路径失败")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <form onSubmit={handleSubmit} className="mt-6 space-y-4 border-t pt-6">
+      <div className="space-y-2">
+        <Label htmlFor={inputId}>后台入口路径</Label>
+        <div className="flex flex-wrap gap-2">
+          <Input
+            id={inputId}
+            value={pathInput}
+            onChange={(event) => setPathInput(event.target.value)}
+            placeholder={defaultAdminBase}
+            aria-describedby={`${inputId}-help`}
+            disabled={saving}
+            className="min-w-0 flex-1 font-mono"
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={saving}
+            onClick={() => setPathInput(generateRandomAdminPath())}
+          >
+            <Shuffle />
+            随机生成
+          </Button>
+          {normalizedPreview !== defaultAdminBase && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={saving}
+              onClick={() => setPathInput(defaultAdminBase)}
+            >
+              <RotateCcw />
+              恢复默认
+            </Button>
+          )}
+        </div>
+        <div id={`${inputId}-help`} className="space-y-1.5 text-xs text-muted-foreground">
+          <p>
+            预览地址：<code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground break-all">{previewURL}</code>
+          </p>
+          <p>
+            仅支持单级路径（3–64 位小写字母、数字、短横线或下划线）。修改为自定义路径后，原{" "}
+            <code className="font-mono">/admin</code> 与 <code className="font-mono">/api/admin/*</code> 将直接返回 404，后台页面及接口统一通过{" "}
+            <code className="font-mono">{normalizedPreview}/</code> 与 <code className="font-mono">{normalizedPreview}/api/*</code> 访问。
+          </p>
+          <p>
+            请妥善记录新地址；若不慎遗忘，可在服务器执行 <code className="font-mono">./site admin-path</code> 查看，或执行{" "}
+            <code className="font-mono">./site admin-path -reset</code> 恢复默认入口。
+          </p>
+        </div>
+      </div>
+      <Button type="submit" size="sm" disabled={saving || !changed}>
+        {saving && <LoaderCircle className="animate-spin" />}
+        保存并切换入口
+      </Button>
+    </form>
+  )
+}
+
 export function SettingsDialog({ canEditAdminName }: { canEditAdminName: boolean }) {
-  const { adminName, loadError, retry } = useAdminSettings()
+  const { adminName, adminPath, loadError, retry } = useAdminSettings()
   const [section, setSection] = useState<"general" | "about">(canEditAdminName ? "general" : "about")
   const sectionId = useId()
   const [update, setUpdate] = useState<UpdateCheck | null>(null)
@@ -123,7 +227,7 @@ export function SettingsDialog({ canEditAdminName }: { canEditAdminName: boolean
       >
         <Settings />
       </DialogTrigger>
-      <DialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
+      <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
         <ScrollArea className="min-h-0 flex-1" contentClassName="pr-2">
           <div className="border-b px-5 py-4">
             <DialogTitle>设置</DialogTitle>
@@ -149,9 +253,14 @@ export function SettingsDialog({ canEditAdminName }: { canEditAdminName: boolean
             <section id={sectionId} aria-labelledby={`${sectionId}-title`} className="min-w-0 p-4 sm:p-6">
               <h2 id={`${sectionId}-title`} className="text-lg font-semibold">{showGeneral ? "常规" : "关于 GoCMS"}</h2>
               {showGeneral ? (
-                adminName !== undefined ? <AdminNameForm adminName={adminName} /> : (
+                adminName !== undefined ? (
+                  <>
+                    <AdminNameForm adminName={adminName} />
+                    <AdminPathForm key={adminPath ?? defaultAdminBase} adminPath={adminPath ?? defaultAdminBase} />
+                  </>
+                ) : (
                   <div className="mt-5 space-y-2 text-sm text-muted-foreground">
-                    <p>{loadError || "正在读取后台名称…"}</p>
+                    <p>{loadError || "正在读取后台设置…"}</p>
                     {loadError && <Button variant="outline" size="sm" onClick={retry}>重试</Button>}
                   </div>
                 )

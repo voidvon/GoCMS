@@ -1,3 +1,4 @@
+import { adminApiPath } from "@/lib/admin-base"
 import { APIError, getErrorMessage } from "@/lib/errors"
 
 export type AdminUser = {
@@ -847,7 +848,7 @@ type SessionResponse = { user: AdminUser }
 const apiBase = (import.meta.env.VITE_API_BASE ?? "").replace(/\/$/, "")
 
 function endpoint(path: string) {
-  return `${apiBase}${path}`
+  return `${apiBase}${adminApiPath(path)}`
 }
 
 let currentActiveSiteId: number = 1
@@ -910,9 +911,12 @@ function query(params: Record<string, string | number | undefined>) {
   return encoded ? `?${encoded}` : ""
 }
 
-export const getAdminSettings = () => request<{ admin_name: string }>("/api/admin/settings")
+export type AdminSettingsResponse = { admin_name: string; admin_path: string }
+export const getAdminSettings = () => request<AdminSettingsResponse>("/api/admin/settings")
 export const updateAdminName = (name: string) =>
-  request<{ admin_name: string }>("/api/admin/settings", { method: "PUT", body: JSON.stringify({ admin_name: name }) })
+  request<AdminSettingsResponse>("/api/admin/settings", { method: "PUT", body: JSON.stringify({ admin_name: name }) })
+export const updateAdminPath = (path: string) =>
+  request<AdminSettingsResponse>("/api/admin/settings", { method: "PUT", body: JSON.stringify({ admin_path: path }) })
 
 export async function getSession() {
   const response = await request<SessionResponse>("/api/admin/session")
@@ -1693,7 +1697,7 @@ export const initializeMemberLoginKey = (mode: "generate" | "import", key: strin
 export const testMemberLogin = (provider = "google") => request<{ url: string }>(`/api/admin/member-login/test?provider=${provider}`, { method: "POST", body: "{}" })
 export const migrateMemberLogin = (source: LegacyMemberLogin) => request("/api/admin/member-login/migrate", { method: "POST", body: JSON.stringify({ site_id: source.site_id, revision: source.revision }) })
 export async function exportMemberLoginKey() {
-  const response = await fetch("/api/admin/member-login/key/export", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" })
+  const response = await fetch(endpoint("/api/admin/member-login/key/export"), { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" })
   if (!response.ok) throw new Error(getErrorMessage(await response.json().catch(() => null), "密钥备份失败"))
   return response.blob()
 }

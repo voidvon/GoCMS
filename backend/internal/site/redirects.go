@@ -53,6 +53,18 @@ func protectedRedirectPath(value string) bool {
 	return false
 }
 
+func (s *Server) validateRedirectAdminPath(rule redirectRule) error {
+	if rule.MatchType != redirectMatchExact {
+		return nil
+	}
+	adminBase := s.adminBasePath()
+	lower := strings.ToLower(redirectPath(rule.SourcePath))
+	if isPathPrefix(lower, adminBase) {
+		return errors.New("来源路径不能覆盖系统或后台保留路径")
+	}
+	return nil
+}
+
 func normalizeRedirect(rule *redirectRule) error {
 	rule.SourcePath = strings.TrimSpace(rule.SourcePath)
 	rule.TargetURL = strings.TrimSpace(rule.TargetURL)
@@ -217,6 +229,10 @@ func (s *Server) adminRedirects(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("第 %d 条规则：%s", i+1, err)})
 				return
 			}
+			if err := s.validateRedirectAdminPath(rules[i]); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("第 %d 条规则：%s", i+1, err)})
+				return
+			}
 		}
 		if err := s.saveRedirects(r.Context(), siteID, rules); err != nil {
 			writeRedirectError(w, err)
@@ -254,6 +270,10 @@ func (s *Server) adminRedirects(w http.ResponseWriter, r *http.Request) {
 		}
 		rule.ID = id
 		if err := normalizeRedirect(&rule); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := s.validateRedirectAdminPath(rule); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}

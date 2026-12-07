@@ -1,6 +1,8 @@
 package site
 
 import (
+	"bytes"
+	"encoding/json"
 	"io/fs"
 	"net/http"
 	"net/http/httputil"
@@ -9,18 +11,55 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"gocms/internal/db"
 )
 
 func (s *Server) serveAdminApp(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/admin" {
-		http.Redirect(w, r, "/admin/", http.StatusTemporaryRedirect)
+	base := s.adminBasePath()
+	if strings.EqualFold(r.URL.Path, base) {
+		http.Redirect(w, r, base+"/", http.StatusTemporaryRedirect)
 		return
 	}
-	if s.frontendDevProxy != nil {
+	if s.frontendDevProxy != nil && base == db.DefaultAdminPath {
 		s.frontendDevProxy.ServeHTTP(w, r)
 		return
 	}
 	s.serveStaticAdminApp(w, r)
+}
+
+func trimAdminPrefix(urlPath, base string) (string, bool) {
+	prefix := base + "/"
+	if len(urlPath) < len(prefix) || !strings.EqualFold(urlPath[:len(prefix)], prefix) {
+		return "", false
+	}
+	return urlPath[len(prefix):], true
+}
+
+func renderAdminIndexHTML(raw []byte, base string) []byte {
+	const headTag = "<head>"
+	idx := bytes.Index(raw, []byte(headTag))
+	if idx < 0 {
+		return raw
+	}
+	baseJSON, err := json.Marshal(base)
+	if err != nil {
+		return raw
+	}
+	injection := `<base href="` + base + `/" /><script>window.__GOCMS_ADMIN_BASE__=` + string(baseJSON) + `</script>`
+	out := make([]byte, 0, len(raw)+len(injection))
+	out = append(out, raw[:idx+len(headTag)]...)
+	out = append(out, injection...)
+	out = append(out, raw[idx+len(headTag):]...)
+	return out
+}
+
+func writeAdminIndexHTML(w http.ResponseWriter, raw []byte, base string) {
+	rendered := renderAdminIndexHTML(raw, base)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(rendered)
 }
 
 func (s *Server) serveStaticAdminApp(w http.ResponseWriter, r *http.Request) {
@@ -28,7 +67,12 @@ func (s *Server) serveStaticAdminApp(w http.ResponseWriter, r *http.Request) {
 		s.serveEmbeddedAdminApp(w, r)
 		return
 	}
-	rel := strings.TrimPrefix(r.URL.Path, "/admin/")
+	base := s.adminBasePath()
+	rel, ok := trimAdminPrefix(r.URL.Path, base)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
 	if rel == "" {
 		rel = "index.html"
 	}
@@ -37,22 +81,38 @@ func (s *Server) serveStaticAdminApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := filepath.Join(s.frontendRoot, filepath.FromSlash(rel))
-	if _, e := os.Stat(p); e != nil {
+	isIndex := rel == "index.html"
+	if info, e := os.Stat(p); e != nil || info.IsDir() {
 		if filepath.Ext(rel) != "" {
 			http.NotFound(w, r)
 			return
 		}
 		p = filepath.Join(s.frontendRoot, "index.html")
+		isIndex = true
+	}
+	if isIndex {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		writeAdminIndexHTML(w, data, base)
+		return
 	}
 	http.ServeFile(w, r, p)
 }
 
 func (s *Server) serveEmbeddedAdminApp(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/admin" {
-		http.Redirect(w, r, "/admin/", http.StatusTemporaryRedirect)
+	base := s.adminBasePath()
+	if strings.EqualFold(r.URL.Path, base) {
+		http.Redirect(w, r, base+"/", http.StatusTemporaryRedirect)
 		return
 	}
-	relative := strings.TrimPrefix(r.URL.Path, "/admin/")
+	relative, ok := trimAdminPrefix(r.URL.Path, base)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
 	if relative == "" {
 		relative = "index.html"
 	}
@@ -69,11 +129,17 @@ func (s *Server) serveEmbeddedAdminApp(w http.ResponseWriter, r *http.Request) {
 		}
 		clean = "index.html"
 	}
+	if clean == "index.html" {
+		data, err := fs.ReadFile(s.frontendFS, clean)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		writeAdminIndexHTML(w, data, base)
+		return
+	}
 	request := r.Clone(r.Context())
 	request.URL.Path = "/" + clean
-	if clean == "index.html" {
-		request.URL.Path = "/"
-	}
 	request.URL.RawPath = ""
 	http.FileServer(http.FS(s.frontendFS)).ServeHTTP(w, request)
 }
@@ -104,4 +170,3 @@ func (s *Server) ConfigureFrontendDev(targetURL string) error {
 	s.frontendDevProxy = proxy
 	return nil
 }
-

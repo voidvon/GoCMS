@@ -4,8 +4,8 @@ import { defineConfig } from 'vite'
 import { fileURLToPath, URL } from 'node:url'
 
 // https://vite.dev/config/
-export default defineConfig({
-  base: "/admin/",
+export default defineConfig(({ command }) => ({
+  base: command === "build" ? "./" : "/admin/",
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
@@ -32,4 +32,4 @@ export default defineConfig({
       },
     },
   },
-})
+}))

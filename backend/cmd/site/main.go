@@ -35,6 +35,11 @@ func main() {
 				log.Fatal(err)
 			}
 			return
+		case "admin-path":
+			if err := runAdminPath(os.Args[2:], os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
+				log.Fatal(err)
+			}
+			return
 		case "__nginx-control":
 			if err := nginxguard.RunControl(os.Args[2:], os.Stdin, os.Stdout); err != nil {
 				log.Fatal(err)
@@ -180,7 +185,7 @@ func main() {
 		}
 	}()
 
-	log.Printf("Go site listening on http://%s", *address)
+	log.Printf("Go site listening on http://%s (admin: %s/)", *address, server.AdminBasePath())
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Printf("HTTP server: %v", err)
 		stop()
