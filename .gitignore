@@ -35,3 +35,5 @@ media-storage.key
 
 .DS_Store
 .env.local
+/.deploy.local.json
+/.deploy.*.local.json
