@@ -68,6 +68,25 @@ func EnsureMessages(ctx context.Context, database *sql.DB) error {
 		return fmt.Errorf("create feedback field table: %w", err)
 	}
 
+	// Seamless migration for existing gocms_message tables. Ensure columns exist
+	// before creating indexes so SQLite does not interpret missing identifiers as
+	// string literals. The notification columns track the Feishu (Lark) webhook
+	// push for each message; they default to an empty status so rows stored before
+	// the webhook existed are not reported as still queued.
+	for name, definition := range map[string]string{
+		"site_id":             "INTEGER NOT NULL DEFAULT 1",
+		"class_id":            "INTEGER NOT NULL DEFAULT 1",
+		"extra_data":          "TEXT NOT NULL DEFAULT '{}'",
+		"ip":                  "TEXT NOT NULL DEFAULT ''",
+		"notification_status": "TEXT NOT NULL DEFAULT ''",
+		"notification_error":  "TEXT NOT NULL DEFAULT ''",
+		"notified_at":         "TEXT NOT NULL DEFAULT ''",
+	} {
+		if err := ensureMessageColumn(ctx, database, name, definition); err != nil {
+			return err
+		}
+	}
+
 	for _, statement := range []string{
 		`CREATE INDEX IF NOT EXISTS idx_gocms_message_site ON "gocms_message" ("site_id", "id")`,
 		`CREATE INDEX IF NOT EXISTS idx_gocms_message_state ON "gocms_message" ("state", "id")`,
@@ -80,21 +99,14 @@ func EnsureMessages(ctx context.Context, database *sql.DB) error {
 			return fmt.Errorf("create unified message index: %w", err)
 		}
 	}
-
-	// Seamless migration for existing gocms_message tables. The notification
-	// columns track the Feishu (Lark) webhook push for each message; they
-	// default to an empty status so rows stored before the webhook existed are
-	// not reported as still queued.
-	for name, definition := range map[string]string{
-		"site_id":             "INTEGER NOT NULL DEFAULT 1",
-		"class_id":            "INTEGER NOT NULL DEFAULT 1",
-		"extra_data":          "TEXT NOT NULL DEFAULT '{}'",
-		"ip":                  "TEXT NOT NULL DEFAULT ''",
-		"notification_status": "TEXT NOT NULL DEFAULT ''",
-		"notification_error":  "TEXT NOT NULL DEFAULT ''",
-		"notified_at":         "TEXT NOT NULL DEFAULT ''",
+	for _, idx := range []struct {
+		name   string
+		column string
+	}{
+		{name: "idx_gocms_message_site", column: "site_id"},
+		{name: "idx_gocms_message_class", column: "class_id"},
 	} {
-		if err := ensureMessageColumn(ctx, database, name, definition); err != nil {
+		if err := repairLiteralColumnIndex(ctx, database, unifiedMessageTable, idx.name, idx.column); err != nil {
 			return err
 		}
 	}
@@ -112,6 +124,7 @@ func ensureMessageColumn(ctx context.Context, database *sql.DB, name, definition
 		if _, err := database.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE "%s" ADD COLUMN "%s" %s`, unifiedMessageTable, name, definition)); err != nil {
 			return fmt.Errorf("add message column %s: %w", name, err)
 		}
+		_, _ = database.ExecContext(ctx, fmt.Sprintf(`REINDEX "%s"`, unifiedMessageTable))
 	}
 	return nil
 }

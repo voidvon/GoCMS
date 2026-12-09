@@ -59,6 +59,13 @@ export function buildCategoryTree<T extends CategoryTreeBase = CategoryItem>(cat
   return roots.sort(sortCategories)
 }
 
+export function formatCategoryName(category: { id: number; name?: string; list_path?: string }) {
+  const trimmed = (category.name || "").trim()
+  if (trimmed) return trimmed
+  const path = (category.list_path || "").trim()
+  return path ? `${path} (#${category.id})` : `未命名栏目 #${category.id}`
+}
+
 export function flattenCategoryTree<T extends CategoryTreeBase = CategoryItem>(categories: T[], excludedID?: number) {
   const result: FlatCategory<T>[] = []
 

@@ -13,6 +13,7 @@ import {
   type CategoryOption,
   type SiteOption,
 } from "@/lib/api"
+import { formatCategoryName } from "@/lib/category-tree"
 import { useSite } from "@/lib/site-context"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -733,7 +734,7 @@ export function UsersPage({ currentUserID }: { currentUserID: number }) {
                                         setAccount({ ...account, category_ids: next })
                                       }}
                                     />
-                                    <span className="truncate">{c.name}</span>
+                                    <span className="truncate">{formatCategoryName(c)}</span>
                                   </label>
                                 )
                               })}

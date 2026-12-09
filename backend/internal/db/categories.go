@@ -45,15 +45,6 @@ func EnsureUnifiedCategories(ctx context.Context, database *sql.DB) error {
 	if err := renameKeywordsToSEOTitle(ctx, database, unifiedCategoryTable); err != nil {
 		return err
 	}
-	for _, statement := range []string{
-		`CREATE INDEX IF NOT EXISTS idx_gocms_category_site ON "gocms_category" ("site_id", "parent_id", "order_id", "id")`,
-		`CREATE INDEX IF NOT EXISTS idx_gocms_category_parent ON "gocms_category" ("parent_id", "order_id", "id")`,
-		`CREATE INDEX IF NOT EXISTS idx_gocms_category_model ON "gocms_category" ("model_id", "id")`,
-	} {
-		if _, err := database.ExecContext(ctx, statement); err != nil {
-			return fmt.Errorf("create category index: %w", err)
-		}
-	}
 	for name, definition := range map[string]string{
 		"site_id":          "INTEGER NOT NULL DEFAULT 1",
 		"list_page_size":   "INTEGER NOT NULL DEFAULT 14",
@@ -68,6 +59,26 @@ func EnsureUnifiedCategories(ctx context.Context, database *sql.DB) error {
 		"commerce_enabled": "INTEGER NOT NULL DEFAULT 0",
 	} {
 		if err := ensureTableColumn(ctx, database, unifiedCategoryTable, name, definition); err != nil {
+			return err
+		}
+	}
+	for _, statement := range []string{
+		`CREATE INDEX IF NOT EXISTS idx_gocms_category_site ON "gocms_category" ("site_id", "parent_id", "order_id", "id")`,
+		`CREATE INDEX IF NOT EXISTS idx_gocms_category_parent ON "gocms_category" ("parent_id", "order_id", "id")`,
+		`CREATE INDEX IF NOT EXISTS idx_gocms_category_model ON "gocms_category" ("model_id", "id")`,
+	} {
+		if _, err := database.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("create category index: %w", err)
+		}
+	}
+	for _, idx := range []struct {
+		name   string
+		column string
+	}{
+		{name: "idx_gocms_category_site", column: "site_id"},
+		{name: "idx_gocms_category_model", column: "model_id"},
+	} {
+		if err := repairLiteralColumnIndex(ctx, database, unifiedCategoryTable, idx.name, idx.column); err != nil {
 			return err
 		}
 	}
@@ -139,6 +150,7 @@ func ensureTableColumn(ctx context.Context, database *sql.DB, tableName, name, d
 		if _, err := database.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE "%s" ADD COLUMN "%s" %s`, tableName, name, definition)); err != nil {
 			return fmt.Errorf("add %s %s column: %w", tableName, name, err)
 		}
+		_, _ = database.ExecContext(ctx, fmt.Sprintf(`REINDEX "%s"`, tableName))
 	}
 	return nil
 }

@@ -46,7 +46,7 @@ import { PaginatedTable } from "@/components/app/paginated-table"
 import { MediaPickerDialog } from "@/components/app/media-picker-dialog"
 import { MediaPreviewImage } from "@/components/app/media-preview-image"
 import { RichTextEditor } from "@/components/app/rich-text-editor"
-import { flattenCategoryTree } from "@/lib/category-tree"
+import { flattenCategoryTree, formatCategoryName } from "@/lib/category-tree"
 import { TimeText } from "@/components/app/time-text"
 
 function buildInitialContentTranslations(
@@ -158,7 +158,8 @@ const emptyContent: ContentInput = {
 }
 
 function categoryName(categories: CategoryOption[], categoryID: number) {
-  return categories.find((category) => category.id === categoryID)?.name ?? "未分类"
+  const found = categories.find((category) => category.id === categoryID)
+  return found ? formatCategoryName(found) : "未分类"
 }
 
 function dateTimeInput(value: string) {
@@ -1251,9 +1252,9 @@ function ContentEditor({
                         <SelectValue>
                           {(value) => {
                             const selectedID = Number(value ?? 0)
-                            return selectedID > 0
-                              ? categoryOptions.find((category) => category.id === selectedID)?.name ?? "选择分类"
-                              : "未分类"
+                            if (selectedID <= 0) return "未分类"
+                            const found = categoryOptions.find((category) => category.id === selectedID)
+                            return found ? formatCategoryName(found) : "选择分类"
                           }}
                         </SelectValue>
                       </SelectTrigger>
@@ -1261,7 +1262,7 @@ function ContentEditor({
                         <SelectItem value="0">未分类</SelectItem>
                         {categoryOptions.map((category) => (
                           <SelectItem key={category.id} value={String(category.id)}>
-                            <span className="whitespace-pre">{"  ".repeat(category.depth)}{category.name}</span>
+                            <span className="whitespace-pre">{"  ".repeat(category.depth)}{formatCategoryName(category)}</span>
                           </SelectItem>
                         ))}
                       </SelectContent>
@@ -1633,9 +1634,9 @@ export function ContentPage({ user }: { user: AdminUser }) {
             <SelectValue>
               {(value) => {
                 const selectedID = Number(value ?? 0)
-                return selectedID > 0
-                  ? categoryOptions.find((category) => category.id === selectedID)?.name ?? "全部分类"
-                  : "全部分类"
+                if (selectedID <= 0) return "全部分类"
+                const found = categoryOptions.find((category) => category.id === selectedID)
+                return found ? formatCategoryName(found) : "全部分类"
               }}
             </SelectValue>
           </SelectTrigger>
@@ -1643,7 +1644,7 @@ export function ContentPage({ user }: { user: AdminUser }) {
             <SelectItem value="0">全部分类</SelectItem>
             {categoryOptions.map((category) => (
               <SelectItem key={category.id} value={String(category.id)}>
-                <span className="whitespace-pre">{"  ".repeat(category.depth)}{category.name}</span>
+                <span className="whitespace-pre">{"  ".repeat(category.depth)}{formatCategoryName(category)}</span>
               </SelectItem>
             ))}
           </SelectContent>

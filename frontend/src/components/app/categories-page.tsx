@@ -30,7 +30,7 @@ import {
 import { useLanguage } from "@/lib/language-context"
 import { useSite } from "@/lib/site-context"
 import { Switch } from "@/components/ui/switch"
-import { buildCategoryTree, flattenCategoryTree, type CategoryNode } from "@/lib/category-tree"
+import { buildCategoryTree, flattenCategoryTree, formatCategoryName, type CategoryNode } from "@/lib/category-tree"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -238,6 +238,8 @@ function CategoryRow({
   onDelete,
 }: CategoryRowProps) {
   const hasChildren = node.children.length > 0
+  const hasName = Boolean(node.name?.trim())
+  const displayName = formatCategoryName(node)
 
   return (
     <div
@@ -265,7 +267,12 @@ function CategoryRow({
         <FolderTree className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5 truncate text-sm font-medium">
-            {node.name}
+            <span className={cn("truncate", !hasName && "italic text-muted-foreground")}>{displayName}</span>
+            {!hasName ? (
+              <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1 py-0.2 text-[10px] font-normal text-amber-600">
+                未翻译
+              </span>
+            ) : null}
             {node.is_fallback ? (
               <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1 py-0.2 text-[10px] font-normal text-amber-600">
                 兜底
@@ -289,14 +296,14 @@ function CategoryRow({
         </span>
       </button>
       <div className="flex shrink-0 items-center gap-1">
-        <IconButton variant="ghost" size="icon-sm" label={`在${node.name}下新增子分类`} onClick={onAddChild}>
+        <IconButton variant="ghost" size="icon-sm" label={`在${displayName}下新增子分类`} onClick={onAddChild}>
           <Plus />
         </IconButton>
         <IconButton
           variant="ghost"
           size="icon-sm"
           className="text-destructive hover:text-destructive"
-          label={`删除${node.name}`}
+          label={`删除${displayName}`}
           onClick={onDelete}
         >
           <Trash2 />
@@ -688,9 +695,9 @@ export function CategoriesPage({ user }: { user: AdminUser }) {
                           <SelectValue>
                             {(value) => {
                               const selectedID = Number(value ?? 0)
-                              return selectedID > 0
-                                ? parentOptions.find((category) => category.id === selectedID)?.name ?? "选择父分类"
-                                : "顶级栏目"
+                              if (selectedID <= 0) return "顶级栏目"
+                              const selected = parentOptions.find((category) => category.id === selectedID)
+                              return selected ? formatCategoryName(selected) : "选择父分类"
                             }}
                           </SelectValue>
                         </SelectTrigger>
@@ -698,7 +705,7 @@ export function CategoriesPage({ user }: { user: AdminUser }) {
                           <SelectItem value="0">顶级栏目</SelectItem>
                           {parentOptions.map((category) => (
                             <SelectItem key={category.id} value={String(category.id)}>
-                              <span className="whitespace-pre">{"  ".repeat(category.depth)}{category.name}</span>
+                              <span className="whitespace-pre">{"  ".repeat(category.depth)}{formatCategoryName(category)}</span>
                             </SelectItem>
                           ))}
                         </SelectContent>

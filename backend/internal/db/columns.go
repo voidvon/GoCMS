@@ -53,3 +53,24 @@ func ensureColumn(ctx context.Context, database *sql.DB, table, name, definition
 	_, _ = database.ExecContext(ctx, fmt.Sprintf(`REINDEX "%s"`, table))
 	return nil
 }
+
+// repairLiteralColumnIndex rebuilds an index when an older release created it
+// with a double-quoted identifier before the column existed. SQLite's DQS_DDL
+// compatibility parsed the missing column name as a constant string literal,
+// storing pre-existing rows under that text key instead of column values so
+// indexed lookups like WHERE site_id = 1 return zero rows.
+func repairLiteralColumnIndex(ctx context.Context, database *sql.DB, table, index, column string) error {
+	var found int
+	query := fmt.Sprintf(`SELECT 1 FROM "%s" INDEXED BY "%s" WHERE "%s" = ? LIMIT 1`, table, index, column)
+	err := database.QueryRowContext(ctx, query, column).Scan(&found)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect index %s on %s.%s: %w", index, table, column, err)
+	}
+	if _, err := database.ExecContext(ctx, fmt.Sprintf(`REINDEX "%s"`, index)); err != nil {
+		return fmt.Errorf("reindex %s: %w", index, err)
+	}
+	return nil
+}
