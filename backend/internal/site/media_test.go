@@ -97,7 +97,7 @@ func TestContentGallerySuppliesCoverAndProtectsImages(t *testing.T) {
 	}
 	model := contentJSONRequest(t, server, token, http.MethodPost, "/api/admin/models", map[string]any{
 		"name": "Gallery items", "table_id": tableID,
-		"entry_fields": []map[string]string{{"field": "photo_list", "label": "Images", "cover_source_sites": "1"}},
+		"entry_fields": []map[string]string{{"field": "photo_list", "label": "Images"}},
 	})
 	var created struct{ ID int64 }
 	if err := json.Unmarshal(model.Body.Bytes(), &created); model.Code != http.StatusCreated || err != nil || created.ID == 0 {

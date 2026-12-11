@@ -706,7 +706,6 @@ function ContentEditor({
   saving: boolean
 }) {
   const { languages, defaultLang, fallbackLang } = useLanguage()
-  const { activeSiteId } = useSite()
   const enabledLanguages: Language[] = useMemo(() => {
     const list = languages.filter((l) => l.is_enabled === 1)
     return list.length > 0
@@ -772,7 +771,7 @@ function ContentEditor({
   const currentModelId = selectedCategory?.model_id || form.model_id || 1
   const currentModel = models.find((m) => m.id === currentModelId) || models[0]
   const coverGalleryField = currentModel?.entry_fields?.find((entry) =>
-    entry.cover_source_sites?.split(",").includes(String(activeSiteId)) && modelFields.some((field) =>
+    modelFields.some((field) =>
       field.table_id === currentModel.table_id && field.field_name === entry.field &&
       field.field_type === "morepic" && field.is_translatable === 0 && field.is_system === 0,
     ),

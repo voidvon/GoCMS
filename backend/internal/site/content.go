@@ -403,7 +403,7 @@ func (s *Server) saveContent(response http.ResponseWriter, request *http.Request
 			payload.PublishedAt = now.Format(time.DateTime)
 		}
 	}
-	galleryField, galleryURLs, err := applyCoverGallery(request.Context(), transaction, targetSiteID, modelID, &payload)
+	galleryField, galleryURLs, err := applyCoverGallery(request.Context(), transaction, modelID, &payload)
 	if err != nil {
 		http.Error(response, "database error", http.StatusInternalServerError)
 		return

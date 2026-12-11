@@ -9,7 +9,7 @@ import (
 	"gocms/internal/gallery"
 )
 
-func applyCoverGallery(ctx context.Context, tx *sql.Tx, siteID, modelID int64, payload *contentPayload) (string, []string, error) {
+func applyCoverGallery(ctx context.Context, tx *sql.Tx, modelID int64, payload *contentPayload) (string, []string, error) {
 	var field string
 	err := tx.QueryRowContext(ctx, `
 		SELECT f.field_name
@@ -18,8 +18,7 @@ func applyCoverGallery(ctx context.Context, tx *sql.Tx, siteID, modelID int64, p
 		JOIN `+db.ModelFieldTable+` f ON f.table_id = m.table_id
 			AND f.field_name = json_extract(CASE WHEN e.type = 'object' THEN e.value END, '$.field')
 		WHERE m.id = ? AND f.field_type = 'morepic' AND f.is_translatable = 0 AND f.is_system = 0
-			AND instr(',' || json_extract(CASE WHEN e.type = 'object' THEN e.value END, '$.cover_source_sites') || ',', ',' || ? || ',') > 0
-		ORDER BY e.key LIMIT 1`, modelID, siteID).Scan(&field)
+		ORDER BY e.key LIMIT 1`, modelID).Scan(&field)
 	if err == sql.ErrNoRows {
 		return "", nil, nil
 	}

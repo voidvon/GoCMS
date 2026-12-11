@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"gocms/internal/gallery"
 )
 
 const (
@@ -100,6 +102,10 @@ func seedDefaultModels(ctx context.Context, database *sql.DB) error {
 		return fmt.Errorf("rename keywords field: %w", err)
 	}
 
+	if err := migrateProductCoverImageToGallery(ctx, database); err != nil {
+		return fmt.Errorf("migrate product cover image to gallery: %w", err)
+	}
+
 	for _, defaults := range []struct {
 		id           int64
 		fields       []string
@@ -107,7 +113,7 @@ func seedDefaultModels(ctx context.Context, database *sql.DB) error {
 		summaryOrder int
 	}{
 		{articleID, []string{"title", "summary", "body", "cover_image", "published_at", "source", "seo_title", "description"}, 70, 20},
-		{productID, []string{"title", "code", "price", "summary", "cover_image", "photo_list", "body", "published_at", "seo_title", "description"}, 80, 30},
+		{productID, []string{"title", "code", "price", "summary", "photo_list", "body", "published_at", "seo_title", "description"}, 80, 30},
 	} {
 		if err := migrateDefaultSEOOrder(ctx, database, defaults.id, defaults.fields, defaults.seoOrder, defaults.summaryOrder); err != nil {
 			return fmt.Errorf("migrate default SEO order: %w", err)
@@ -395,8 +401,7 @@ func ensureProductModel(ctx context.Context, database *sql.DB, now string) (int6
 		{"price", "参考价格", "text", "", "产品参考价格或指导价", 25, 0},
 		{"summary", "产品简介", "textarea", "", "产品简要概述", 30, 1},
 		{"body", "详细说明", "editor", "", "详细规格说明与图文介绍", 40, 1},
-		{"cover_image", "产品图片", "image", "", "产品主图或外观展示图", 50, 1},
-		{"photo_list", "产品图集", "morepic", "", "产品多角度细节实拍与图集展示", 60, 0},
+		{"photo_list", "产品图集", "morepic", "", "产品多角度细节实拍与图集展示，首图自动作为封面图", 60, 0},
 		{"published_at", "发布时间", "date", "", "发布或更新时间", 70, 1},
 		{"seo_title", "SEO 标题", "text", "", "页面 SEO 标题，留空时回退为内容标题", 31, 1},
 		{"description", "描述", "textarea", "", "页面SEO描述", 32, 1},
@@ -421,7 +426,6 @@ func ensureProductModel(ctx context.Context, database *sql.DB, now string) (int6
 			{"field": "summary", "label": "产品简介"},
 			{"field": "seo_title", "label": "SEO 标题"},
 			{"field": "description", "label": "描述"},
-			{"field": "cover_image", "label": "产品图片"},
 			{"field": "photo_list", "label": "产品图集"},
 			{"field": "body", "label": "详细说明"},
 			{"field": "published_at", "label": "发布时间"},
@@ -444,6 +448,192 @@ func ensureProductModel(ctx context.Context, database *sql.DB, now string) (int6
 	}
 
 	return modelID, nil
+}
+
+// migrateProductCoverImageToGallery retires the standalone cover_image entry
+// on gallery-backed models (such as product models) and backfills any legacy
+// content cover_image values into the model's morepic gallery field. Article
+// models without a gallery field keep their standalone cover_image intact.
+func migrateProductCoverImageToGallery(ctx context.Context, database *sql.DB) error {
+	if _, err := database.ExecContext(ctx, `
+		DELETE FROM "`+ModelFieldTable+`"
+		WHERE "field_name" = 'cover_image' AND "is_system" = 1
+			AND "table_id" IN (SELECT "id" FROM "`+ModelTableTable+`" WHERE "table_name" = 'product')`); err != nil {
+		return fmt.Errorf("remove product cover_image field: %w", err)
+	}
+
+	type galleryModel struct {
+		id           int64
+		galleryField string
+	}
+	gRows, err := database.QueryContext(ctx, `
+		SELECT m."id", f."field_name"
+		FROM "`+ModelTable+`" m
+		CROSS JOIN json_each(CASE WHEN json_valid(m."entry_fields") THEN m."entry_fields" ELSE '[]' END) e
+		JOIN "`+ModelFieldTable+`" f ON f."table_id" = m."table_id"
+			AND f."field_name" = json_extract(CASE WHEN e.type = 'object' THEN e.value END, '$.field')
+		WHERE f."field_type" = 'morepic' AND f."is_translatable" = 0 AND f."is_system" = 0
+		ORDER BY m."id", e.key`)
+	if err != nil {
+		return err
+	}
+	galleryByModel := make(map[int64]string)
+	var galleryModels []galleryModel
+	for gRows.Next() {
+		var gm galleryModel
+		if err := gRows.Scan(&gm.id, &gm.galleryField); err != nil {
+			gRows.Close()
+			return err
+		}
+		if _, exists := galleryByModel[gm.id]; !exists {
+			galleryByModel[gm.id] = gm.galleryField
+			galleryModels = append(galleryModels, gm)
+		}
+	}
+	if err := gRows.Close(); err != nil {
+		return err
+	}
+	if err := gRows.Err(); err != nil {
+		return err
+	}
+
+	// Backfill legacy cover_image into the gallery field when gocms_content exists.
+	var hasContentTable int
+	if err := database.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'gocms_content'`).Scan(&hasContentTable); err != nil {
+		return err
+	}
+	if hasContentTable > 0 {
+		for _, gm := range galleryModels {
+			cRows, err := database.QueryContext(ctx, `
+				SELECT "id", COALESCE("cover_image", ''), COALESCE("extra_data", '')
+				FROM "gocms_content"
+				WHERE "model_id" = ? AND TRIM(COALESCE("cover_image", '')) != ''`, gm.id)
+			if err != nil {
+				return err
+			}
+			type contentFix struct {
+				id        int64
+				extraJSON string
+			}
+			var fixes []contentFix
+			for cRows.Next() {
+				var id int64
+				var cover, extraRaw string
+				if err := cRows.Scan(&id, &cover, &extraRaw); err != nil {
+					cRows.Close()
+					return err
+				}
+				extra := make(map[string]any)
+				if strings.TrimSpace(extraRaw) != "" {
+					_ = json.Unmarshal([]byte(extraRaw), &extra)
+				}
+				if len(gallery.Parse(extra[gm.galleryField])) > 0 {
+					continue
+				}
+				extra[gm.galleryField] = []gallery.Photo{{URL: strings.TrimSpace(cover)}}
+				encoded, err := json.Marshal(extra)
+				if err != nil {
+					cRows.Close()
+					return err
+				}
+				fixes = append(fixes, contentFix{id: id, extraJSON: string(encoded)})
+			}
+			if err := cRows.Close(); err != nil {
+				return err
+			}
+			if err := cRows.Err(); err != nil {
+				return err
+			}
+			for _, fix := range fixes {
+				if _, err := database.ExecContext(ctx, `UPDATE "gocms_content" SET "extra_data" = ? WHERE "id" = ?`, fix.extraJSON, fix.id); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	// Strip cover_image on gallery-backed models and obsolete cover_source_sites everywhere.
+	mRows, err := database.QueryContext(ctx, `SELECT "id", "entry_fields", COALESCE("must_fields", '[]') FROM "`+ModelTable+`"`)
+	if err != nil {
+		return err
+	}
+	type modelRow struct {
+		id         int64
+		entryRaw   string
+		mustRaw    string
+		hasGallery bool
+	}
+	var allModels []modelRow
+	for mRows.Next() {
+		var mr modelRow
+		if err := mRows.Scan(&mr.id, &mr.entryRaw, &mr.mustRaw); err != nil {
+			mRows.Close()
+			return err
+		}
+		_, mr.hasGallery = galleryByModel[mr.id]
+		allModels = append(allModels, mr)
+	}
+	if err := mRows.Close(); err != nil {
+		return err
+	}
+	if err := mRows.Err(); err != nil {
+		return err
+	}
+
+	for _, mr := range allModels {
+		var entries []map[string]json.RawMessage
+		entryChanged := false
+		if json.Unmarshal([]byte(mr.entryRaw), &entries) == nil {
+			filtered := make([]map[string]json.RawMessage, 0, len(entries))
+			for _, entry := range entries {
+				var fieldName string
+				_ = json.Unmarshal(entry["field"], &fieldName)
+				if mr.hasGallery && fieldName == "cover_image" {
+					entryChanged = true
+					continue
+				}
+				if _, hasLegacy := entry["cover_source_sites"]; hasLegacy {
+					delete(entry, "cover_source_sites")
+					entryChanged = true
+				}
+				filtered = append(filtered, entry)
+			}
+			if entryChanged {
+				encoded, err := json.Marshal(filtered)
+				if err != nil {
+					return err
+				}
+				if _, err := database.ExecContext(ctx, `UPDATE "`+ModelTable+`" SET "entry_fields" = ? WHERE "id" = ?`, string(encoded), mr.id); err != nil {
+					return err
+				}
+			}
+		}
+
+		if mr.hasGallery {
+			var mustFields []string
+			if json.Unmarshal([]byte(mr.mustRaw), &mustFields) == nil {
+				filteredMust := make([]string, 0, len(mustFields))
+				mustChanged := false
+				for _, f := range mustFields {
+					if f == "cover_image" {
+						mustChanged = true
+						continue
+					}
+					filteredMust = append(filteredMust, f)
+				}
+				if mustChanged {
+					encoded, err := json.Marshal(filteredMust)
+					if err != nil {
+						return err
+					}
+					if _, err := database.ExecContext(ctx, `UPDATE "`+ModelTable+`" SET "must_fields" = ? WHERE "id" = ?`, string(encoded), mr.id); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func ensureModelFieldColumn(ctx context.Context, database *sql.DB, name, definition string) error {
